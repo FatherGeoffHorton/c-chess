@@ -2,8 +2,9 @@
 """
 run_elo_estimate.py — Estimate an agent's ELO via a parallel Stockfish gauntlet.
 
-Plays N games per Stockfish ELO level using multiple worker processes, then
-interpolates where the agent's score crosses 50% to produce a performance rating.
+Plays up to N games per Stockfish ELO level using multiple worker processes.
+Each level terminates early once we have sufficient statistical confidence
+(Wilson score CI) that the agent is clearly above or below 50% at that level.
 
 Formula:  agent_elo ≈ sf_elo + 400 × log10(score / (1 − score))
 """
@@ -17,7 +18,6 @@ import time
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 
-# Resolve project root regardless of where the script is invoked from
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(_PROJECT_ROOT))
 sys.path.insert(0, str(_PROJECT_ROOT / "python"))
@@ -33,19 +33,54 @@ DEFAULTS: dict = {
     "agent":           "alphabeta",
     "ab_depth":        4,
     "sf_time_ms":      100,
-    "games_per_level": 20,
+    "games_per_level": 40,
     "sf_elo_levels":   "1320,1400,1500,1600,1800",
-    "n_workers":       0,   # 0 = auto (cpu_count)
+    "confidence":      90,    # % confidence required for early stop (80/90/95/99)
+    "n_workers":       0,     # 0 = auto (cpu_count)
 }
 
 FIELDS = [
     ("agent",           "Agent  (random / alphabeta)",              "str"),
     ("ab_depth",        "Alpha-beta depth",                         "int"),
     ("sf_time_ms",      "Stockfish ms per move",                    "int"),
-    ("games_per_level", "Games per ELO level",                      "int"),
+    ("games_per_level", "Max games per ELO level",                  "int"),
     ("sf_elo_levels",   "Stockfish ELO levels  (comma-separated)",  "str"),
+    ("confidence",      "Confidence % for early stop  (80/90/95/99)", "int"),
     ("n_workers",       "Parallel workers  (0 = auto)",             "int"),
 ]
+
+# ── Statistical helpers ───────────────────────────────────────────────────────
+
+# One-sided z-values: P(Z < z) = confidence
+_Z = {80: 0.842, 85: 1.036, 90: 1.282, 95: 1.645, 99: 2.326}
+
+
+def _z_for(confidence: int) -> float:
+    return _Z.get(confidence, _Z[90])
+
+
+def _wilson_lower(w: int, d: int, l: int, z: float) -> float:
+    """Lower bound of one-sided Wilson score CI for the agent's true score."""
+    n = w + d + l
+    if n == 0:
+        return 0.0
+    s = (w + 0.5 * d) / n
+    z2n = z * z / n
+    center = (s + z2n / 2) / (1 + z2n)
+    margin = (z / (1 + z2n)) * math.sqrt(s * (1 - s) / n + z2n / (4 * n))
+    return center - margin
+
+
+def _wilson_upper(w: int, d: int, l: int, z: float) -> float:
+    """Upper bound of one-sided Wilson score CI for the agent's true score."""
+    n = w + d + l
+    if n == 0:
+        return 1.0
+    s = (w + 0.5 * d) / n
+    z2n = z * z / n
+    center = (s + z2n / 2) / (1 + z2n)
+    margin = (z / (1 + z2n)) * math.sqrt(s * (1 - s) / n + z2n / (4 * n))
+    return center + margin
 
 # ── ELO math ──────────────────────────────────────────────────────────────────
 
@@ -67,10 +102,6 @@ def _interpolate_elo(levels: list[int], scores: list[float]) -> float | None:
 
 def _game_worker(project_root: str, agent_kind: str, ab_depth: int,
                  sf_elo: int, sf_time_ms: int, game_idx: int) -> float:
-    """
-    Plays one game and returns the agent's score (1.0 / 0.5 / 0.0).
-    Runs in a subprocess; sets up its own sys.path and engine imports.
-    """
     sys.path.insert(0, project_root)
     sys.path.insert(0, str(Path(project_root) / "python"))
 
@@ -78,15 +109,11 @@ def _game_worker(project_root: str, agent_kind: str, ab_depth: int,
     from players import AlphaBetaPlayer, RandomPlayer, StockfishPlayer
     from scripts.run_match import play_game
 
-    if agent_kind == "random":
-        agent = RandomPlayer()
-    else:
-        agent = AlphaBetaPlayer(depth=ab_depth)
-
-    sf = StockfishPlayer(elo=sf_elo, time_ms=sf_time_ms)
+    agent = RandomPlayer() if agent_kind == "random" else AlphaBetaPlayer(depth=ab_depth)
+    sf    = StockfishPlayer(elo=sf_elo, time_ms=sf_time_ms)
     try:
         white, black = (agent, sf) if game_idx % 2 == 0 else (sf, agent)
-        game = play_game(white, black, Position)
+        game   = play_game(white, black, Position)
         result = game["result"]
         if result == "1-0":
             return 1.0 if white is agent else 0.0
@@ -98,15 +125,15 @@ def _game_worker(project_root: str, agent_kind: str, ab_depth: int,
 
 # ── HUD helpers ───────────────────────────────────────────────────────────────
 
-_BAR = 20   # bar width in characters
+_BAR = 20
 
 def _hud(sf_elo: int, n: int, w: int, d: int, l: int, t0: float) -> None:
-    played   = w + d + l
-    score    = (w + 0.5 * d) / played if played else 0.0
-    elapsed  = time.time() - t0
-    t_str    = f"{int(elapsed)//60}m{int(elapsed)%60:02d}s" if elapsed >= 60 else f"{elapsed:.0f}s"
-    filled   = round(played / n * _BAR) if n else 0
-    bar      = "█" * filled + "░" * (_BAR - filled)
+    played  = w + d + l
+    score   = (w + 0.5 * d) / played if played else 0.0
+    elapsed = time.time() - t0
+    t_str   = f"{int(elapsed)//60}m{int(elapsed)%60:02d}s" if elapsed >= 60 else f"{elapsed:.0f}s"
+    filled  = round(played / n * _BAR) if n else 0
+    bar     = "█" * filled + "░" * (_BAR - filled)
     print(f"\r  SF {sf_elo}  {played:>3}/{n}"
           f"  W:{w} D:{d} L:{l}  {score:.3f}"
           f"  [{bar}]  {t_str}   ",
@@ -115,7 +142,6 @@ def _hud(sf_elo: int, n: int, w: int, d: int, l: int, t0: float) -> None:
 
 def _summary_row(sf_elo: int, w: int, d: int, l: int,
                  t0: float, note: str = "") -> None:
-    """Overwrite the live HUD line with a permanent summary row."""
     played  = w + d + l
     score   = (w + 0.5 * d) / played if played else 0.0
     perf    = _perf_rating(sf_elo, score)
@@ -124,15 +150,18 @@ def _summary_row(sf_elo: int, w: int, d: int, l: int,
     perf_s  = f"{perf:.0f}" if perf is not None else "N/A"
     tag     = f"  {note}" if note else ""
     print(f"\r  {sf_elo:>6}  {w:>4}  {d:>4}  {l:>4}  {score:.3f}  {perf_s:>8}  {t_str:>6}{tag}"
-          + " " * 10)   # blank out any leftover HUD chars
+          + " " * 12)
 
 # ── Level runner ──────────────────────────────────────────────────────────────
 
-def _run_level(sf_elo: int, n: int, workers: int, cfg: dict) -> tuple[float, int, int, int, str]:
+def _run_level(sf_elo: int, n: int, workers: int,
+               cfg: dict) -> tuple[float, int, int, int, str]:
     """
-    Play up to n games in parallel.  Returns (score, W, D, L, stop_reason).
-    stop_reason: "done" | "early_pass" | "early_fail"
+    Play up to n games in parallel, stopping early when the Wilson CI
+    at the configured confidence level clears 0.5 in either direction.
+    Returns (score, W, D, L, stop_reason).
     """
+    z    = _z_for(int(cfg["confidence"]))
     root = str(_PROJECT_ROOT)
     worker_args = [
         (root, cfg["agent"], cfg["ab_depth"], sf_elo, cfg["sf_time_ms"], g)
@@ -158,21 +187,20 @@ def _run_level(sf_elo: int, n: int, workers: int, cfg: dict) -> tuple[float, int
 
                 _hud(sf_elo, n, w, d, l, t0)
 
-                played    = w + d + l
-                remaining = n - played
-                pts_acc   = w + 0.5 * d
+                # Statistical early termination via Wilson score CI.
+                # Require at least 10 games before checking to avoid noise.
+                if w + d + l >= 10:
+                    if _wilson_lower(w, d, l, z) > 0.5:
+                        stop_reason = "pass"
+                        for f in futures:
+                            f.cancel()
+                        break
+                    if _wilson_upper(w, d, l, z) < 0.5:
+                        stop_reason = "fail"
+                        for f in futures:
+                            f.cancel()
+                        break
 
-                # Early-termination checks
-                if pts_acc + remaining < n / 2:
-                    stop_reason = "early_fail"
-                    for f in futures:
-                        f.cancel()
-                    break
-                if pts_acc > n / 2:
-                    stop_reason = "early_pass"
-                    for f in futures:
-                        f.cancel()
-                    break
         except KeyboardInterrupt:
             for f in futures:
                 f.cancel()
@@ -180,10 +208,10 @@ def _run_level(sf_elo: int, n: int, workers: int, cfg: dict) -> tuple[float, int
 
     played = w + d + l
     score  = (w + 0.5 * d) / played if played else 0.0
-    _summary_row(sf_elo, w, d, l, t0,
-                 note="(early pass)" if stop_reason == "early_pass"
-                      else "(early fail)" if stop_reason == "early_fail"
-                      else "")
+    note   = f"(pass {cfg['confidence']}%)" if stop_reason == "pass" \
+             else f"(fail {cfg['confidence']}%)" if stop_reason == "fail" \
+             else ""
+    _summary_row(sf_elo, w, d, l, t0, note=note)
     print()
     return score, w, d, l, stop_reason
 
@@ -197,15 +225,16 @@ def run_elo_estimate(cfg: dict) -> None:
     levels = sorted({max(lv, SF_MIN) for lv in levels})
 
     auto_workers = os.cpu_count() or 2
-    workers = int(cfg["n_workers"]) or auto_workers
-    workers = min(workers, n)   # never more workers than games
+    workers      = int(cfg["n_workers"]) or auto_workers
+    workers      = min(workers, n)
 
-    print(f"\n{'─'*62}")
+    conf = int(cfg["confidence"])
+    print(f"\n{'─'*66}")
     print(f"  ELO gauntlet:  {cfg['agent']}  vs  Stockfish")
-    print(f"  {n} games/level  ·  {len(levels)} levels  ·  {workers} workers")
-    print(f"{'─'*62}")
+    print(f"  ≤{n} games/level  ·  {len(levels)} levels  ·  {workers} workers  ·  {conf}% confidence")
+    print(f"{'─'*66}")
     print(f"  {'SF ELO':>6}  {'W':>4}  {'D':>4}  {'L':>4}  {'Score':>5}  {'Perf ELO':>8}  {'Time':>6}")
-    print(f"{'─'*62}")
+    print(f"{'─'*66}")
 
     all_scores: list[float] = []
 
@@ -213,24 +242,24 @@ def run_elo_estimate(cfg: dict) -> None:
         score, w, d, l, _ = _run_level(sf_elo, n, workers, cfg)
         all_scores.append(score)
 
-    print(f"{'─'*62}")
+    print(f"{'─'*66}")
 
     crossing = _interpolate_elo(levels, all_scores)
     if crossing is not None:
-        print(f"\n  Estimated ELO:  ~{crossing:.0f}  (50 % crossing interpolation)\n")
+        print(f"\n  Estimated ELO:  ~{crossing:.0f}  (50% crossing interpolation)\n")
         return
 
     if all(s < 0.5 for s in all_scores):
         best_score = max(all_scores)
         best_level = levels[all_scores.index(best_score)]
-        perf = _perf_rating(best_level, best_score)
-        note = f"~{perf:.0f}" if perf else "< 1320"
+        perf       = _perf_rating(best_level, best_score)
+        note       = f"~{perf:.0f}" if perf else "< 1320"
         print(f"\n  Estimated ELO:  {note}  (below lowest level; upper bound ≤ {levels[0]})\n")
     else:
         best_score = max(all_scores)
         best_level = levels[all_scores.index(best_score)]
-        perf = _perf_rating(best_level, best_score)
-        note = f"~{perf:.0f}" if perf else f"> {levels[-1]}"
+        perf       = _perf_rating(best_level, best_score)
+        note       = f"~{perf:.0f}" if perf else f"> {levels[-1]}"
         print(f"\n  Estimated ELO:  {note}  (above highest level; lower bound ≥ {levels[-1]})\n")
 
 
@@ -239,10 +268,8 @@ def main():
     cfg = dict(DEFAULTS)
     if CONFIG_FILE.exists():
         cfg.update(json.loads(CONFIG_FILE.read_text()))
-
     cfg = run_config_tui(cfg, FIELDS)
     CONFIG_FILE.write_text(json.dumps(cfg, indent=2))
-
     run_elo_estimate(cfg)
 
 

@@ -42,6 +42,19 @@ Notes.txt — Running log of modifications, bug fixes, and experiments
     - Exposed as Position.search(depth=4) → (uci_move, score_cp, depth, nodes).
     - Performance: ~42k nodes at depth 4 from start pos (~0.16s); mate-in-1 found correctly.
     - No transposition table yet; depth 5+ gets slow (~3s). TT deferred until needed.
+    - Added killer moves (2 per ply) and quiet-check detection to move ordering.
+      Priority: captures (MVV-LVA) > killer-0 > killer-1 > quiet checks > quiet.
+      Check detection uses make/unmake on the live board inside order_moves.
+      Node count at depth 4 from start pos: 42,448 → 4,405 (10× reduction).
+    - Search is decoupled from eval via stm_eval(); ML value head drops straight in.
+      Policy-head move ordering is a future additive change.
+    - Added transposition table: 1M entries × 16 bytes = 16 MB global array.
+      Entries store hash, raw move bits (uint16_t), depth, bound, score.
+      Mate scores are ply-normalised on store/retrieve to avoid path-length bias.
+      Replacement policy: depth-preferred (replace if same hash or new depth ≥ stored).
+      TT move scored 20000 in ordering (above captures) to maximise cutoffs.
+      Node counts: d4=3.9k, d5=34k, d6=62k nodes, d6 in 0.3s.
+      (Pre-TT baseline: d4=42k nodes, 0.16s.)
     - move_to_san(uci) added to bindings for PGN generation.
 
 2026-04-29  Added player protocol and match runner
