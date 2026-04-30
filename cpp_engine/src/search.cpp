@@ -61,13 +61,14 @@ static int stm_eval(const chess::Board& board) {
 //   captures     10 000 + MVV-LVA
 //   killer 0      9 000
 //   killer 1      8 500
-//   quiet check   8 000
-//   other quiet       0
+//   quiet check   8 000 + history
+//   other quiet            history   (0 … large)
 //
-// killers and tt_move may be null/Move(0) for callers that don't use them.
+// killers/history may be nullptr (qsearch passes both as nullptr).
 static void order_moves(chess::Movelist& moves, chess::Board& board,
                         const chess::Move* killers,
-                        chess::Move tt_move) {
+                        chess::Move tt_move,
+                        const int (*history)[64]) {
     std::vector<int> scores(moves.size());
     for (int i = 0; i < (int)moves.size(); ++i) {
         const auto& m = moves[i];
@@ -80,8 +81,9 @@ static void order_moves(chess::Movelist& moves, chess::Board& board,
         } else if (killers && m == killers[1]) {
             scores[i] = 8'500;
         } else {
+            int h = history ? history[m.from().index()][m.to().index()] : 0;
             board.makeMove(m);
-            scores[i] = board.inCheck() ? 8'000 : 0;
+            scores[i] = (board.inCheck() ? 8'000 : 0) + h;
             board.unmakeMove(m);
         }
     }
@@ -110,7 +112,7 @@ static int qsearch(chess::Board& board, int alpha, int beta, uint64_t& nodes) {
 
     chess::Movelist captures;
     chess::movegen::legalmoves<chess::movegen::MoveGenType::CAPTURE>(captures, board);
-    order_moves(captures, board, nullptr, chess::Move(0));
+    order_moves(captures, board, nullptr, chess::Move(0), nullptr);
 
     for (int i = 0; i < (int)captures.size(); ++i) {
         board.makeMove(captures[i]);
@@ -126,7 +128,8 @@ static int qsearch(chess::Board& board, int alpha, int beta, uint64_t& nodes) {
 
 static int negamax(chess::Board& board, int depth, int ply,
                    int alpha, int beta, uint64_t& nodes,
-                   chess::Move killers[MAX_PLY][2]) {
+                   chess::Move killers[MAX_PLY][2],
+                   int history[64][64]) {
     ++nodes;
 
     const int orig_alpha = alpha;
@@ -156,14 +159,14 @@ static int negamax(chess::Board& board, int depth, int ply,
 
     if (depth == 0) return qsearch(board, alpha, beta, nodes);
 
-    order_moves(moves, board, killers[ply], tt_move);
+    order_moves(moves, board, killers[ply], tt_move, history);
 
     chess::Move best_move  = moves[0];
     int         best_score = -INF;
 
     for (int i = 0; i < (int)moves.size(); ++i) {
         board.makeMove(moves[i]);
-        int score = -negamax(board, depth - 1, ply + 1, -beta, -alpha, nodes, killers);
+        int score = -negamax(board, depth - 1, ply + 1, -beta, -alpha, nodes, killers, history);
         board.unmakeMove(moves[i]);
 
         if (score > best_score) {
@@ -177,6 +180,7 @@ static int negamax(chess::Board& board, int depth, int ply,
                     killers[ply][1] = killers[ply][0];
                     killers[ply][0] = moves[i];
                 }
+                history[moves[i].from().index()][moves[i].to().index()] += depth * depth;
             }
             break;
         }
@@ -209,6 +213,7 @@ SearchResult search(chess::Board& board, int max_depth) {
     const bool white_to_move = (board.sideToMove() == chess::Color::WHITE);
 
     chess::Move killers[MAX_PLY][2] = {};
+    int         history[64][64]     = {};
 
     for (int d = 1; d <= max_depth; ++d) {
         int   best_score = -INF;
@@ -229,7 +234,7 @@ SearchResult search(chess::Board& board, int max_depth) {
 
         for (int i = 0; i < (int)root_moves.size(); ++i) {
             board.makeMove(root_moves[i]);
-            int score = -negamax(board, d - 1, 1, -beta, -alpha, result.nodes, killers);
+            int score = -negamax(board, d - 1, 1, -beta, -alpha, result.nodes, killers, history);
             board.unmakeMove(root_moves[i]);
             if (score > best_score) {
                 best_score = score;

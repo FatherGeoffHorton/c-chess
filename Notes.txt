@@ -48,6 +48,10 @@ Notes.txt — Running log of modifications, bug fixes, and experiments
       Node count at depth 4 from start pos: 42,448 → 4,405 (10× reduction).
     - Search is decoupled from eval via stm_eval(); ML value head drops straight in.
       Policy-head move ordering is a future additive change.
+    - Added history heuristic: history[from][to] += depth² on quiet beta cutoffs.
+      Quiet moves scored as history (+ 8000 bonus for checks); killers remain fixed.
+      History resets each search() call, accumulates across ID iterations.
+      d6 nodes: 61,748 → 58,572 (modest gain; TT+killers already dominate).
     - Added transposition table: 1M entries × 16 bytes = 16 MB global array.
       Entries store hash, raw move bits (uint16_t), depth, bound, score.
       Mate scores are ply-normalised on store/retrieve to avoid path-length bias.
