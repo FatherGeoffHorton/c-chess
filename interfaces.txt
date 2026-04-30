@@ -1,0 +1,96 @@
+================================================================================
+interfaces.txt — Canonical signatures for cross-module imports
+================================================================================
+Keep this file current whenever a public interface changes.
+
+--------------------------------------------------------------------------------
+C++ (chess_engine pybind11 module)  —  cpp_engine/include/engine/position.hpp
+--------------------------------------------------------------------------------
+
+class Position:
+    Position()                          # start position
+    Position(fen: str)                  # from FEN string
+    set_fen(fen: str) -> None
+    fen() -> str
+    legal_moves() -> list[str]          # UCI strings e.g. "e2e4", "e7e8q"
+    make_move(uci: str) -> None
+    unmake_move() -> None
+    is_terminal() -> bool
+    result() -> float                   # 1.0=white wins, -1.0=black, 0.0=draw, NaN=ongoing
+    to_tensor() -> list[float]          # length 1152  (18 planes × 8 × 8)
+    is_endgame() -> bool                # True when total pieces < 9
+
+board_to_tensor(board: chess::Board) -> std::vector<float>   # cpp_engine/include/engine/features.hpp
+
+evaluate(board: chess::Board) -> int                         # cpp_engine/include/engine/eval.hpp
+    # centipawns, positive = White advantage
+    # components: material + PST (all 6 piece types) + king-safety (pawn shield)
+    # Position.evaluate() wraps this for Python
+    FEATURE_PLANES = 18
+    TENSOR_SIZE    = 1152
+
+--------------------------------------------------------------------------------
+Python — python/training/model.py
+--------------------------------------------------------------------------------
+
+class ChessNet(nn.Module):
+    __init__(n_filters=128, n_blocks=6)
+    forward(x: Tensor[B,1152] | Tensor[B,18,8,8]) -> (policy[B,4096], value[B,1])
+    # policy: raw logits; value: tanh-squashed, white's perspective
+
+POLICY_SIZE = 4096   # from_sq*64 + to_sq encoding
+TENSOR_SIZE = 1152
+
+--------------------------------------------------------------------------------
+Python — python/training/loss.py
+--------------------------------------------------------------------------------
+
+chess_loss(policy_logits, value_pred, policy_target, value_target, value_weight=1.0)
+    -> (total_loss, policy_loss, value_loss)
+
+--------------------------------------------------------------------------------
+Python — python/training/dataset.py
+--------------------------------------------------------------------------------
+
+class ReplayBuffer(Dataset):
+    push(tensor: ndarray[1152], policy: ndarray[4096], value: float)
+    push_many(samples: list[tuple])
+    __len__() -> int
+    __getitem__(idx) -> (Tensor[1152], Tensor[4096], Tensor[])
+
+--------------------------------------------------------------------------------
+Python — python/training/trainer.py
+--------------------------------------------------------------------------------
+
+class Trainer:
+    __init__(model, network_tag, device, lr, batch_size, value_weight)
+    train_epoch(buffer: ReplayBuffer) -> dict   # keys: step, epoch_time_s, losses
+    save(path=None)
+    load(path)
+
+--------------------------------------------------------------------------------
+Python — python/core/utils.py
+--------------------------------------------------------------------------------
+
+resolve_device(cfg_device: str|None) -> str   # "cpu" | "cuda" | "mps"
+ensure_dirs()                                  # creates logs/, models/checkpoints/, config/
+LOG_DIR    : Path
+CKPT_DIR   : Path
+EXPORT_DIR : Path
+CONFIG_DIR : Path
+
+--------------------------------------------------------------------------------
+Python — python/core/config_tui.py
+--------------------------------------------------------------------------------
+
+run_config_tui(cfg: dict, fields: list[tuple[str,str,str]]) -> dict
+    # fields: (key, label, type)
+    # type: "int"|"float"|"str"|"opt_str"|"opt_path"|"ckpt_path"|"bool"
+    # raises SystemExit(0) if user quits
+
+--------------------------------------------------------------------------------
+Python — python/selfplay/worker.py
+--------------------------------------------------------------------------------
+
+play_game(mid_model, end_model, device, temperature=1.0, max_moves=500)
+    -> list[tuple[ndarray[1152], ndarray[4096], float]]

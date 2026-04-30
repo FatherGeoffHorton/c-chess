@@ -1,0 +1,44 @@
+================================================================================
+TRAINING.txt — Current TUI options for each training program
+================================================================================
+Keep this file in sync with the FIELDS lists in each script.
+
+--------------------------------------------------------------------------------
+python/scripts/run_training.py
+--------------------------------------------------------------------------------
+Field               Type        Default         Description
+─────────────────── ──────────  ──────────────  ──────────────────────────────
+network             str         midgame         "midgame" or "endgame"
+phase               str         imitation       "imitation" (Stockfish) or "selfplay"
+pgn_path            opt_path    shuffled.pgn    Source PGN for imitation phase
+stockfish_depth     int         8               Stockfish analysis depth
+batch_size          int         256             Training batch size
+lr                  float       0.001           Learning rate
+n_filters           int         128             Conv filters per residual block
+n_blocks            int         6               Number of residual blocks
+max_iters           int         -1              Training iterations (-1 = endless)
+checkpoint_freq     int         100             Save checkpoint every N iterations
+resume              ckpt_path   (none)          Resume from checkpoint file
+device              opt_str     (auto)          cpu | gpu | (blank = auto)
+
+--------------------------------------------------------------------------------
+python/scripts/run_selfplay.py
+--------------------------------------------------------------------------------
+Field               Type        Default         Description
+─────────────────── ──────────  ──────────────  ──────────────────────────────
+mid_ckpt            ckpt_path   (none)          Midgame network checkpoint
+end_ckpt            ckpt_path   (none)          Endgame network checkpoint
+num_games           int         100             Games to generate
+temperature         float       1.0             Move sampling temperature
+max_moves           int         500             Max moves per game before adjudication
+device              opt_str     (auto)          cpu | gpu | (blank = auto)
+
+--------------------------------------------------------------------------------
+python/scripts/benchmark_engine.py
+--------------------------------------------------------------------------------
+Field               Type        Default         Description
+─────────────────── ──────────  ──────────────  ──────────────────────────────
+positions           int         100000          Target position count
+depth               int         4               Random playout depth
+
+================================================================================

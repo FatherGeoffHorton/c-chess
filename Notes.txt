@@ -1,0 +1,65 @@
+================================================================================
+Notes.txt — Running log of modifications, bug fixes, and experiments
+================================================================================
+
+2026-04-29  Initial scaffold
+    - Created C++/Python hybrid project structure per Specs.txt.
+    - C++ engine wraps Disservin chess-library (header-only, fetched via FetchContent).
+    - pybind11 v2.12.0 fetched via FetchContent; compiled module output to python/engine/.
+    - Feature tensor: 18 planes × 8×8 = 1152 floats (see interfaces.txt for layout).
+    - Two ChessNet instances planned: midgame and endgame (boundary: total pieces < 9).
+    - Training phases: imitation from Stockfish → self-play.
+    - Endgame network trains first on Stockfish positions, then frozen; midgame trains.
+    - Opening book: gm2001.bin.  PGN source: shuffled.pgn.
+    - TUI uses Textual (same pattern as Yahtzee/Wumpus projects).
+    - NOTE: Disservin API calls (CastlingRights::Side, enpassantSq, etc.) should be
+      verified against the fetched library version on first build.  Minor name
+      changes between major releases are possible.
+    - Disservin chess-library header lives in include/, not src/ as originally assumed.
+      Fixed cpp_engine/CMakeLists.txt include path to ${chess_lib_SOURCE_DIR}/include.
+
+2026-04-29  Build fix + smoke test
+    - Build must be run via `conda run -n AI cmake` to link against Python 3.11 (AI env).
+      System Python is 3.13; mixing versions produces ModuleNotFoundError at import time.
+    - Added CMAKE_EXPORT_COMPILE_COMMANDS=ON to root CMakeLists.txt; symlink
+      compile_commands.json to root for clangd real-time error detection in VS Code.
+    - Smoke test passed: 20 legal moves from start, 1152-element tensor, eval=0 at start,
+      Scholar's mate detected as terminal with result=1.0.
+
+2026-04-29  Added SimpleHeuristic static evaluator (eval.cpp / eval.hpp)
+    - Material balance: P=100, N=320, B=330, R=500, Q=900, K=20000 centipawns.
+    - Piece-square tables for all 6 piece types (rank-8-first, standard chess PST layout).
+    - PST index: white=(7-rank)*8+file, black=sq (identity = correctly mirrored).
+    - King safety: 15 cp penalty per missing pawn in the immediate shield (3 squares).
+    - Exposed as Position.evaluate() in Python bindings.
+    - No mobility term (requires null-move or side-flip; deferred).
+
+2026-04-29  Added alpha-beta search (search.cpp / search.hpp)
+    - Iterative-deepening negamax alpha-beta with quiescence search.
+    - Move ordering: MVV-LVA for captures (victim*10 - attacker), captures sorted first.
+    - Quiescence search resolves captures at leaf nodes to avoid horizon effect.
+    - Mate scores: -(MATE_SCORE - ply), so shorter mates score higher.
+    - Exposed as Position.search(depth=4) → (uci_move, score_cp, depth, nodes).
+    - Performance: ~42k nodes at depth 4 from start pos (~0.16s); mate-in-1 found correctly.
+    - No transposition table yet; depth 5+ gets slow (~3s). TT deferred until needed.
+    - move_to_san(uci) added to bindings for PGN generation.
+
+2026-04-29  Added player protocol and match runner
+    - python/players/: base.Player ABC, RandomPlayer, AlphaBetaPlayer, StockfishPlayer.
+    - StockfishPlayer uses subprocess UCI; supports ELO limiting and time-per-move.
+    - python/scripts/run_match.py: TUI config, N-game match, alternating colors.
+    - Output: PGN file (proper SAN notation) + CSV log in logs/.
+    - Smoke tested: Random vs Random (PGN valid), AlphaBeta d=3 vs Stockfish-1200 works.
+
+2026-04-29  Added ELO estimation gauntlet (run_elo_estimate.py)
+    - Plays N games vs Stockfish at each configured ELO level (default: 1320–1800).
+    - Interpolates the 50%-score crossing to produce a performance rating.
+    - Handles edge cases: score=0/1 (N/A), agent above/below all tested levels.
+    - AlphaBeta d=4 went 4/4 vs SF-1320 in smoke test, suggesting ELO > 1320.
+    - Upgraded to parallel execution via ProcessPoolExecutor; each worker owns its
+      own Position + Stockfish subprocess. n_workers=0 auto-detects cpu_count.
+    - Live HUD: \r-overwritten progress bar with W/D/L counts and elapsed time.
+    - Early termination per level: stops when outcome is statistically locked
+      (pts_acc > n/2 → early_pass; pts_acc + remaining < n/2 → early_fail).
+
+================================================================================

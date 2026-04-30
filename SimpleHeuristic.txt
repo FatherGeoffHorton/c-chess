@@ -1,0 +1,171 @@
+Sure. Below is a **clean, minimal chess evaluation function** suitable as a **baseline heuristic** for training or comparison. It’s intentionally simple, fast, and differentiable-friendly (no search, no lookahead).
+
+I’ll assume you’re representing the board in a reasonably standard way; I’ll show both:
+
+1. **Conceptual design**
+2. **Concrete Python implementation** (using `python-chess`, since it’s common)
+3. **How to adapt it to a raw tensor/array representation**
+
+---
+
+## 1. What this evaluator measures (simple & stable)
+
+This function combines four classic terms:
+
+### (A) Material balance (dominant term)
+
+Using standard piece values:
+
+```text
+Pawn   = 1
+Knight = 3
+Bishop = 3
+Rook   = 5
+Queen  = 9
+King   = 0  (handled separately)
+```
+
+### (B) Piece-square tables (very light positional bias)
+
+Encourages:
+
+* central pawns
+* developed knights/bishops
+* discourages edge play
+
+(These are static tables, no game-phase detection.)
+
+### (C) Mobility (very small weight)
+
+Counts legal moves for each side.
+
+### (D) King safety (extremely crude)
+
+Penalizes exposed king (missing pawn shield).
+
+---
+
+## 2. Python implementation (with `python-chess`)
+
+```python
+import chess
+
+PIECE_VALUES = {
+    chess.PAWN: 100,
+    chess.KNIGHT: 320,
+    chess.BISHOP: 330,
+    chess.ROOK: 500,
+    chess.QUEEN: 900,
+    chess.KING: 0,
+}
+
+# Simple piece-square tables (from White's perspective)
+PAWN_PST = [
+     0,  0,  0,  0,  0,  0,  0,  0,
+    50, 50, 50, 50, 50, 50, 50, 50,
+    10, 10, 20, 30, 30, 20, 10, 10,
+     5,  5, 10, 25, 25, 10,  5,  5,
+     0,  0,  0, 20, 20,  0,  0,  0,
+     5, -5,-10,  0,  0,-10, -5,  5,
+     5, 10, 10,-20,-20, 10, 10,  5,
+     0,  0,  0,  0,  0,  0,  0,  0
+]
+
+KNIGHT_PST = [
+    -50,-40,-30,-30,-30,-30,-40,-50,
+    -40,-20,  0,  0,  0,  0,-20,-40,
+    -30,  0, 10, 15, 15, 10,  0,-30,
+    -30,  5, 15, 20, 20, 15,  5,-30,
+    -30,  0, 15, 20, 20, 15,  0,-30,
+    -30,  5, 10, 15, 15, 10,  5,-30,
+    -40,-20,  0,  5,  5,  0,-20,-40,
+    -50,-40,-30,-30,-30,-30,-40,-50
+]
+
+PST = {
+    chess.PAWN: PAWN_PST,
+    chess.KNIGHT: KNIGHT_PST,
+}
+
+def evaluate_board(board: chess.Board) -> int:
+    """
+    Positive score favors White, negative favors Black.
+    """
+    score = 0
+
+    # Material + piece-square tables
+    for piece_type in PIECE_VALUES:
+        for square in board.pieces(piece_type, chess.WHITE):
+            score += PIECE_VALUES[piece_type]
+            if piece_type in PST:
+                score += PST[piece_type][square]
+
+        for square in board.pieces(piece_type, chess.BLACK):
+            score -= PIECE_VALUES[piece_type]
+            if piece_type in PST:
+                score -= PST[piece_type][chess.square_mirror(square)]
+
+    # Mobility (very light)
+    mobility_weight = 5
+    score += mobility_weight * board.legal_moves.count()
+    board.push(chess.Move.null())
+    score -= mobility_weight * board.legal_moves.count()
+    board.pop()
+
+    # King safety (pawn shield)
+    score -= king_safety_penalty(board, chess.WHITE)
+    score += king_safety_penalty(board, chess.BLACK)
+
+    return score
+```
+
+### King safety helper
+
+```python
+def king_safety_penalty(board, color):
+    king_sq = board.king(color)
+    if king_sq is None:
+        return 0
+
+    rank = chess.square_rank(king_sq)
+    file = chess.square_file(king_sq)
+
+    penalty = 0
+    direction = 1 if color == chess.WHITE else -1
+    shield_rank = rank + direction
+
+    if 0 <= shield_rank <= 7:
+        for df in [-1, 0, 1]:
+            f = file + df
+            if 0 <= f <= 7:
+                sq = chess.square(f, shield_rank)
+                if board.piece_at(sq) != chess.Piece(chess.PAWN, color):
+                    penalty += 10
+
+    return penalty
+```
+
+---
+
+## 3. If you’re **not** using `python-chess`
+
+If your board is something like:
+
+```python
+board[piece][square] ∈ {0,1}
+```
+
+or a `(12, 64)` tensor:
+
+* Replace `board.pieces(...)` with simple loops
+* Flip black squares using `63 - square`
+* Mobility can be dropped entirely (or approximated)
+
+For ML training, you may even want:
+
+```python
+eval = material + 0.1 * pst
+```
+
+only — this avoids search leakage.
+

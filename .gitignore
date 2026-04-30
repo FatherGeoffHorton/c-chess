@@ -1,0 +1,33 @@
+# Build artifacts
+build/
+*.so
+*.dylib
+*.dll
+*.pyd
+
+# Compiled Python
+__pycache__/
+*.pyc
+*.pyo
+
+# Binary / large data files
+*.bin
+*.pgn
+*.onnx
+*.pt
+*.pth
+
+# Model outputs
+models/
+
+# Logs and config state
+logs/
+config/
+
+# macOS
+.DS_Store
+
+# Editor / IDE
+.cache/
+.vscode/
+.idea/

@@ -1,0 +1,203 @@
+Here is a clean, self‑contained summary you can hand off directly to an AI coding system.
+It describes the architecture, division of labor, and integration strategy without assuming prior context.
+---
+Summary Specification: C++/Python Hybrid ML Game‑Playing System
+1. Overall Architecture
+Build a hybrid system where C++ performs all performance‑critical game logic, and Python handles ML training, UI, and orchestration. The two layers communicate through a thin binding layer (pybind11 recommended).
+This design ensures:
+High‑performance move generation and game simulation
+Cross‑platform compatibility (Windows/NVIDIA, macOS/Apple Silicon, Linux/NVIDIA)
+Fast ML iteration using Python and PyTorch
+Efficient deployment using ONNX Runtime or TensorRT
+---
+2. C++ Responsibilities (High‑Performance Core)
+Implement the entire game engine in C++. Use the Disservin library.
+This includes:
+2.1 Game State Representation
+Internal board representation (bitboards recommended)
+Fast make/unmake move
+Zobrist hashing
+Repetition detection
+2.2 Move Generation
+Full legal move generation
+Check, checkmate, stalemate detection
+Pseudolegal → legal filtering
+2.3 Feature Extraction
+Provide a function that converts the current game state into a tensor‑ready feature representation.
+Output format: contiguous float32 or int8 array suitable for PyTorch/ONNX input.
+2.4 Search
+Implement an alpha-beta minimax with move ordering to encourage pruning. Do not use MCTS.
+Batch evaluation support (collect N positions, request inference once)
+2.5 Python Bindings
+Expose a minimal API via pybind11:
+Required functions:
+Position()
+Position.set_fen(fen)
+Position.legal_moves()
+Position.make_move(move)
+Position.unmake_move()
+Position.is_terminal()
+Position.to_tensor()
+Bindings must compile on:
+Windows (MSVC + CUDA optional)
+macOS ARM (Clang + Metal backend for inference)
+Linux (GCC + CUDA optional)
+---
+3. Python Responsibilities (Training + UI)
+Python handles all ML‑related tasks:
+3.1 Training Loop
+Uses PyTorch for model definition and optimization
+Calls into the C++ engine for self‑play
+Maintains replay buffers
+Performs batching and gradient updates
+3.2 UI / Visualization
+Game viewer
+Training dashboards
+Logging and metrics
+3.3 Model Export
+After training, export models to ONNX:
+torch.onnx.export(model, example_input, "model.onnx")
+
+---
+4. Inference Deployment (Platform‑Specific)
+4.1 Windows + NVIDIA
+Use TensorRT for maximum performance.
+Load ONNX model and run inference via TensorRT engine.
+4.2 macOS + Apple Silicon
+Use ONNX Runtime with CoreML Execution Provider.
+This enables acceleration via ANE/Metal.
+4.3 Linux + Older NVIDIA
+Use ONNX Runtime with CUDA Execution Provider.
+Works even on older GPUs.
+4.4 CPU Fallback
+ONNX Runtime CPU EP for all platforms.
+---
+5. Data Flow
+Python requests a new game state from C++
+C++ returns legal moves and tensor features
+Python runs the neural network (PyTorch during training, ONNX/TensorRT during deployment)
+Python returns policy/value results to C++
+C++ continues simulation or search
+Python collects training data and updates the model
+---
+6. Performance Goals
+C++ move generation: 5–20 million positions/sec depending on hardware
+Python overhead minimized via batch inference
+Cross‑platform inference with ONNX Runtime/TensorRT
+Training throughput limited only by GPU speed, not game logic
+---
+7. Deliverables for the Coding System
+The coding system should generate:
+C++ Components
+Core game engine
+Feature extractor
+pybind11 bindings
+CMake build system for Windows/macOS/Linux
+Python Components
+Training loop (PyTorch)
+Self‑play worker that calls C++ engine
+Replay buffer
+Model export to ONNX
+Optional UI tools
+Deployment Components
+ONNX Runtime integration
+TensorRT integration (Windows/NVIDIA)
+CoreML EP integration (macOS ARM)
+---
+
+project_root/
+│
+├── cpp_engine/                     # High‑performance C++ core
+│   ├── include/
+│   │   ├── engine/
+│   │   │   ├── position.hpp        # Board representation, hashing
+│   │   │   ├── move.hpp            # Move type
+│   │   │   ├── movegen.hpp         # Legal move generation
+│   │   │   ├── game.hpp            # Game loop, terminal detection
+│   │   │   ├── features.hpp        # Board → tensor feature extractor
+│   │   │   └── utils.hpp
+│   │   └── engine.hpp              # Unified public header
+│   │
+│   ├── src/
+│   │   ├── position.cpp
+│   │   ├── movegen.cpp
+│   │   ├── game.cpp
+│   │   ├── features.cpp
+│   │   └── bindings.cpp            # pybind11 module
+│   │
+│   ├── tests/
+│   │   ├── test_movegen.cpp
+│   │   ├── test_position.cpp
+│   │   └── test_features.cpp
+│   │
+│   ├── CMakeLists.txt
+│   └── pybind11/                   # Submodule or external dependency
+│
+├── python/
+│   ├── engine/                     # Python wrapper package
+│   │   ├── __init__.py
+│   │   └── engine.pyi              # Type hints for pybind11 module
+│   │
+│   ├── training/
+│   │   ├── model.py                # PyTorch model definition
+│   │   ├── loss.py
+│   │   ├── optimizer.py
+│   │   ├── dataset.py              # Replay buffer dataset
+│   │   ├── trainer.py              # Training loop
+│   │   └── export_onnx.py          # Model export script
+│   │
+│   ├── selfplay/
+│   │   ├── worker.py               # Self‑play worker using C++ engine
+│   │   ├── mcts.py                 # Optional search
+│   │   └── rollout.py              # Simple rollout logic
+│   │
+│   ├── ui/
+│   │   ├── viewer.py               # Game viewer
+│   │   └── dashboard.py            # Training dashboard
+│   │
+│   ├── scripts/
+│   │   ├── run_selfplay.py
+│   │   ├── run_training.py
+│   │   └── benchmark_engine.py
+│   │
+│   └── requirements.txt
+│
+├── models/
+│   ├── checkpoints/                # PyTorch checkpoints
+│   ├── exported/                   # ONNX models
+│   └── trt_engines/                # TensorRT engines (Windows/NVIDIA)
+│
+├── deployment/
+│   ├── onnx_runtime/               # Cross‑platform inference code
+│   │   ├── infer.cpp
+│   │   ├── session_config.hpp
+│   │   └── CMakeLists.txt
+│   │
+│   ├── tensorrt/                   # Windows/NVIDIA optimized inference
+│   │   ├── build_engine.cpp
+│   │   ├── infer_trt.cpp
+│   │   └── CMakeLists.txt
+│   │
+│   └── coreml/                     # macOS/Apple Silicon inference
+│       ├── infer_coreml.py
+│       └── notes.md
+│
+├── cmake/                          # Shared CMake modules
+│   ├── FindPybind11.cmake
+│   ├── FindONNXRuntime.cmake
+│   └── ConfigAppleSilicon.cmake
+│
+├── CMakeLists.txt                  # Top‑level build
+├── README.md
+└── LICENSE
+
+Openings will be played from an opening book, gm2001.bin.
+
+The endgame (defined as fewer than nine pieces left on the board for both players combined) has its own network.
+The rest of the game (middle) has its own network.
+
+Initialize both networks from games read from a PGN file: shuffled.pgn
+
+Then both networks will learn by imitation training from stockfish with rating/depth adjusted to provide a meaningful training signal. The endgame network trains first and is then frozen while the midgame trains. Both networks eventually switch to self-play.
+
+The endgame network trains first with positions generated by stockfish.
