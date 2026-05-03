@@ -111,5 +111,32 @@ Notes.txt — Running log of modifications, bug fixes, and experiments
         d5: 34,000 → 5,235  (-85%)
         d6: 58,572 → 16,448  (-72%)
       500ms time-budget now reaches depth 8 (was depth 5).
+    - ELO gauntlet result: AlphaBeta with simple heuristic reached ~2050 ELO
+      against Stockfish skill levels.
+
+2026-05-03  ML training pipeline
+    - python-chess and onnxruntime installed into conda AI env.
+    - training/model.py: ChessNet updated to 8×8×73 policy output (POLICY_SIZE=4672).
+      Policy head: 73-ch 1×1 conv → permute [B,73,8,8]→[B,8,8,73] → reshape [B,4672].
+      Value head: 1-ch 1×1 conv → flatten → 2-layer FC → tanh.
+    - training/move_encoding.py: new module; encodes UCI moves to 8×8×73 indices.
+      Channels: 0-55 queen-like (dir*7+dist-1), 56-63 knight, 64-72 underpromotion.
+      Absolute board orientation (not flipped), matching to_tensor().
+    - training/data_gen.py: PGN → Stockfish MultiPV labelling → .npz chunks.
+      One Stockfish process per worker; one random position sampled per game;
+      policy soft-labels via softmax(scores/temperature); sparse storage
+      (policy_idx int16[N,n_pv], policy_wt float32[N,n_pv]).
+    - training/dataset.py: NPZDataset loads .npz chunks, filters by midgame/endgame
+      piece count, expands sparse policy to dense [4672] on access.
+      ReplayBuffer retained for future self-play phase.
+    - training/trainer.py, optimizer.py, export_onnx.py: fixed to relative imports.
+    - scripts/run_data_gen.py: TUI for data generation (pgn, out_dir, n_positions,
+      sf_depth=10, n_pv=5, temperature=50, n_workers, chunk_size=10k).
+    - scripts/run_training.py: wired up — loads NPZDataset, trains ChessNet, saves
+      checkpoints, auto-exports ONNX at end.
+    - players/ml_player.py: ONNX-based player; supports midgame+endgame blend over
+      7-11 piece range; greedy or temperature sampling from masked policy.
+    - Smoke tested: model forward pass (4672 policy, correct shapes), move encoding
+      round-trips, NPZDataset load.
 
 ================================================================================
