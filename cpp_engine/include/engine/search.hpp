@@ -11,5 +11,7 @@ struct SearchResult {
 };
 
 // Iterative-deepening negamax alpha-beta with quiescence search.
-// max_depth is in plies (half-moves). Typical useful range: 1–6.
-SearchResult search(chess::Board& board, int max_depth);
+// max_depth: search until this depth is completed (0 = unlimited).
+// time_ms:   stop after this many milliseconds (0 = no limit).
+// At least one of max_depth / time_ms must be non-zero.
+SearchResult search(chess::Board& board, int max_depth, int time_ms = 0);

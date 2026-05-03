@@ -27,13 +27,14 @@ PYBIND11_MODULE(chess_engine, m) {
         .def("evaluate", [](const Position& p) { return evaluate(p.board()); },
              "Static evaluation in centipawns (positive = White advantage)")
         .def("search",
-             [](Position& p, int depth) {
+             [](Position& p, int depth, int time_ms) {
                  chess::Board b = p.board();   // copy; search mutates via make/unmake
-                 SearchResult r = search(b, depth);
+                 SearchResult r = search(b, depth, time_ms);
                  return py::make_tuple(r.move, r.score, r.depth, r.nodes);
              },
-             py::arg("depth") = 4,
-             "Search to given depth. Returns (uci_move, score_cp, depth, nodes).\n"
+             py::arg("depth") = 4, py::arg("time_ms") = 0,
+             "Search to given depth (or time_ms milliseconds if non-zero).\n"
+             "Returns (uci_move, score_cp, depth_completed, nodes).\n"
              "score is centipawns from White's perspective.")
         .def("move_to_san",
              [](const Position& p, const std::string& uci) {

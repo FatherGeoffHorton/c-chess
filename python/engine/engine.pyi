@@ -12,8 +12,10 @@ class Position:
     def to_tensor(self) -> list[float]: ...  # length 1152
     def is_endgame(self) -> bool: ...
     def evaluate(self) -> int: ...  # centipawns, positive = white ahead
-    def search(self, depth: int = 4) -> tuple[str, int, int, int]: ...
-    # Returns (uci_move, score_cp, depth_completed, nodes_visited)
-    # score_cp is from White's perspective; uci_move is "" if terminal
+    def search(self, depth: int = 4, time_ms: int = 0) -> tuple[str, int, int, int]: ...
+    # Returns (uci_move, score_cp, depth_completed, nodes_visited).
+    # score_cp is from White's perspective; uci_move is "" if terminal.
+    # time_ms > 0 enables time-based search (stops after that many ms, returns
+    # last completed depth). depth=0 with time_ms > 0 = unlimited depth.
     def move_to_san(self, uci: str) -> str: ...
     # Convert UCI move to SAN notation. Call before making the move.

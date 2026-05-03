@@ -1,11 +1,13 @@
 #include "engine/search.hpp"
 #include "engine/eval.hpp"
 #include <algorithm>
+#include <chrono>
 #include <cstring>
 
-static constexpr int      INF        = 2'000'000;
-static constexpr int      MATE_SCORE = 1'000'000;
-static constexpr int      MAX_PLY    = 64;
+static constexpr int INF        = 2'000'000;
+static constexpr int MATE_SCORE = 1'000'000;
+static constexpr int MAX_PLY    = 64;
+static constexpr int ASP_DELTA  = 25;   // initial aspiration window half-width (cp)
 
 // ── Transposition table ───────────────────────────────────────────────────────
 
@@ -13,7 +15,7 @@ static constexpr uint8_t  BOUND_UPPER = 0;   // all moves failed low  (score ≤
 static constexpr uint8_t  BOUND_LOWER = 1;   // a move failed high    (score ≥ beta)
 static constexpr uint8_t  BOUND_EXACT = 2;   // score is exact
 
-static constexpr uint64_t TT_SIZE = 1u << 20;   // 1 M entries ≈ 20 MB
+static constexpr uint64_t TT_SIZE = 1u << 20;   // 1 M entries ≈ 16 MB
 static constexpr uint64_t TT_MASK = TT_SIZE - 1;
 
 struct TTEntry {
@@ -27,9 +29,6 @@ static_assert(sizeof(TTEntry) == 16);
 
 static TTEntry tt[TT_SIZE];
 
-// Mate scores are expressed as distance from the *current node*.
-// Normalise them before storing so a mate-in-3 found at ply 2 and
-// retrieved at ply 4 still reads as mate-in-3, not mate-in-1.
 static int score_to_tt(int score, int ply) {
     if (score >  MATE_SCORE - MAX_PLY) return score + ply;
     if (score < -(MATE_SCORE - MAX_PLY)) return score - ply;
@@ -40,6 +39,18 @@ static int score_from_tt(int score, int ply) {
     if (score < -(MATE_SCORE - MAX_PLY)) return score + ply;
     return score;
 }
+
+// ── Search context ────────────────────────────────────────────────────────────
+
+using Clock = std::chrono::steady_clock;
+
+struct SearchCtx {
+    uint64_t          nodes    = 0;
+    bool              abort    = false;
+    Clock::time_point deadline = Clock::time_point::max();
+    chess::Move       killers[MAX_PLY][2] = {};
+    int               history[64][64]     = {};
+};
 
 // ── Move ordering ─────────────────────────────────────────────────────────────
 
@@ -63,8 +74,6 @@ static int stm_eval(const chess::Board& board) {
 //   killer 1      8 500
 //   quiet check   8 000 + history
 //   other quiet            history   (0 … large)
-//
-// killers/history may be nullptr (qsearch passes both as nullptr).
 static void order_moves(chess::Movelist& moves, chess::Board& board,
                         const chess::Move* killers,
                         chess::Move tt_move,
@@ -103,8 +112,11 @@ static void order_moves(chess::Movelist& moves, chess::Board& board,
 
 // ── Quiescence search ─────────────────────────────────────────────────────────
 
-static int qsearch(chess::Board& board, int alpha, int beta, uint64_t& nodes) {
-    ++nodes;
+static int qsearch(chess::Board& board, int alpha, int beta, SearchCtx& ctx) {
+    ++ctx.nodes;
+    if ((ctx.nodes & 1023) == 0 && Clock::now() >= ctx.deadline)
+        ctx.abort = true;
+    if (ctx.abort) return 0;
 
     int stand_pat = stm_eval(board);
     if (stand_pat >= beta) return beta;
@@ -116,7 +128,7 @@ static int qsearch(chess::Board& board, int alpha, int beta, uint64_t& nodes) {
 
     for (int i = 0; i < (int)captures.size(); ++i) {
         board.makeMove(captures[i]);
-        int score = -qsearch(board, -beta, -alpha, nodes);
+        int score = -qsearch(board, -beta, -alpha, ctx);
         board.unmakeMove(captures[i]);
         if (score >= beta) return beta;
         if (score > alpha) alpha = score;
@@ -127,10 +139,11 @@ static int qsearch(chess::Board& board, int alpha, int beta, uint64_t& nodes) {
 // ── Negamax alpha-beta ────────────────────────────────────────────────────────
 
 static int negamax(chess::Board& board, int depth, int ply,
-                   int alpha, int beta, uint64_t& nodes,
-                   chess::Move killers[MAX_PLY][2],
-                   int history[64][64]) {
-    ++nodes;
+                   int alpha, int beta, SearchCtx& ctx) {
+    ++ctx.nodes;
+    if ((ctx.nodes & 1023) == 0 && Clock::now() >= ctx.deadline)
+        ctx.abort = true;
+    if (ctx.abort) return 0;
 
     const int orig_alpha = alpha;
 
@@ -140,7 +153,7 @@ static int negamax(chess::Board& board, int depth, int ply,
     chess::Move    tt_move(0);
 
     if (tte.hash == hash) {
-        tt_move = chess::Move(tte.move);             // use for ordering regardless of depth
+        tt_move = chess::Move(tte.move);
         if (tte.depth >= depth) {
             int tt_score = score_from_tt(tte.score, ply);
             if      (tte.bound == BOUND_EXACT) return tt_score;
@@ -157,17 +170,19 @@ static int negamax(chess::Board& board, int depth, int ply,
     if (moves.empty())
         return board.inCheck() ? -(MATE_SCORE - ply) : 0;
 
-    if (depth == 0) return qsearch(board, alpha, beta, nodes);
+    if (depth == 0) return qsearch(board, alpha, beta, ctx);
 
-    order_moves(moves, board, killers[ply], tt_move, history);
+    order_moves(moves, board, ctx.killers[ply], tt_move, ctx.history);
 
     chess::Move best_move  = moves[0];
     int         best_score = -INF;
 
     for (int i = 0; i < (int)moves.size(); ++i) {
         board.makeMove(moves[i]);
-        int score = -negamax(board, depth - 1, ply + 1, -beta, -alpha, nodes, killers, history);
+        int score = -negamax(board, depth - 1, ply + 1, -beta, -alpha, ctx);
         board.unmakeMove(moves[i]);
+
+        if (ctx.abort) return 0;
 
         if (score > best_score) {
             best_score = score;
@@ -176,18 +191,17 @@ static int negamax(chess::Board& board, int depth, int ply,
         if (score > alpha) alpha = score;
         if (score >= beta) {
             if (!board.isCapture(moves[i])) {
-                if (moves[i] != killers[ply][0]) {
-                    killers[ply][1] = killers[ply][0];
-                    killers[ply][0] = moves[i];
+                if (moves[i] != ctx.killers[ply][0]) {
+                    ctx.killers[ply][1] = ctx.killers[ply][0];
+                    ctx.killers[ply][0] = moves[i];
                 }
-                history[moves[i].from().index()][moves[i].to().index()] += depth * depth;
+                ctx.history[moves[i].from().index()][moves[i].to().index()] += depth * depth;
             }
             break;
         }
     }
 
-    // Store in TT — depth-preferred replacement
-    if (tte.hash != hash || depth >= (int)tte.depth) {
+    if (!ctx.abort && (tte.hash != hash || depth >= (int)tte.depth)) {
         const uint8_t bound = (best_score <= orig_alpha) ? BOUND_UPPER :
                               (best_score >= beta)        ? BOUND_LOWER :
                                                             BOUND_EXACT;
@@ -201,9 +215,36 @@ static int negamax(chess::Board& board, int depth, int ply,
     return best_score;
 }
 
-// ── Root search ───────────────────────────────────────────────────────────────
+// ── Root search (one depth iteration) ────────────────────────────────────────
 
-SearchResult search(chess::Board& board, int max_depth) {
+struct RootResult { int score; chess::Move move; };
+
+static RootResult search_root(chess::Board& board,
+                               chess::Movelist& root_moves,
+                               int depth, int alpha, int beta,
+                               SearchCtx& ctx) {
+    int         best_score = -INF;
+    chess::Move best_move  = root_moves[0];
+
+    for (int i = 0; i < (int)root_moves.size(); ++i) {
+        board.makeMove(root_moves[i]);
+        int score = -negamax(board, depth - 1, 1, -beta, -alpha, ctx);
+        board.unmakeMove(root_moves[i]);
+
+        if (ctx.abort) return {best_score, best_move};
+
+        if (score > best_score) {
+            best_score = score;
+            best_move  = root_moves[i];
+        }
+        if (score > alpha) alpha = score;
+    }
+    return {best_score, best_move};
+}
+
+// ── Public search entry point ─────────────────────────────────────────────────
+
+SearchResult search(chess::Board& board, int max_depth, int time_ms) {
     SearchResult result{"", 0, 0, 0};
 
     chess::Movelist root_moves;
@@ -211,41 +252,59 @@ SearchResult search(chess::Board& board, int max_depth) {
     if (root_moves.empty()) return result;
 
     const bool white_to_move = (board.sideToMove() == chess::Color::WHITE);
+    const int  depth_limit   = (max_depth > 0) ? max_depth : MAX_PLY;
 
-    chess::Move killers[MAX_PLY][2] = {};
-    int         history[64][64]     = {};
+    SearchCtx ctx;
+    if (time_ms > 0)
+        ctx.deadline = Clock::now() + std::chrono::milliseconds(time_ms);
 
-    for (int d = 1; d <= max_depth; ++d) {
-        int   best_score = -INF;
-        int   alpha      = -INF;
-        int   beta       =  INF;
-        chess::Move best_move = root_moves[0];
+    int prev_score = 0;
 
-        // Previous iteration's best move goes first at the root.
-        if (d > 1 && !result.move.empty()) {
-            chess::Move prev_best = chess::uci::uciToMove(board, result.move);
-            for (int i = 0; i < (int)root_moves.size(); ++i) {
-                if (root_moves[i] == prev_best) {
-                    std::swap(root_moves[0], root_moves[i]);
-                    break;
-                }
+    for (int d = 1; d <= depth_limit && !ctx.abort; ++d) {
+
+        // Aspiration windows: narrow band from depth 3+, widen exponentially on failure.
+        int delta  = ASP_DELTA;
+        int asp_lo = (d >= 3) ? prev_score - delta : -INF;
+        int asp_hi = (d >= 3) ? prev_score + delta :  INF;
+
+        RootResult iter{prev_score, root_moves[0]};
+
+        for (;;) {
+            iter = search_root(board, root_moves, d, asp_lo, asp_hi, ctx);
+            if (ctx.abort) break;
+
+            if (iter.score <= asp_lo) {
+                // Fail-low: widen alpha, pull beta inward.
+                asp_hi = (asp_lo + asp_hi + 1) / 2;
+                asp_lo = std::max(iter.score - delta, -INF);
+                delta  = std::min(delta * 2, INF / 2);
+            } else if (iter.score >= asp_hi) {
+                // Fail-high: widen beta.
+                asp_hi = std::min(iter.score + delta, INF);
+                delta  = std::min(delta * 2, INF / 2);
+            } else {
+                break;  // score is within window — exact
             }
         }
 
-        for (int i = 0; i < (int)root_moves.size(); ++i) {
-            board.makeMove(root_moves[i]);
-            int score = -negamax(board, d - 1, 1, -beta, -alpha, result.nodes, killers, history);
-            board.unmakeMove(root_moves[i]);
-            if (score > best_score) {
-                best_score = score;
-                best_move  = root_moves[i];
-            }
-            if (score > alpha) alpha = score;
-        }
+        if (ctx.abort) break;
 
-        result.score = white_to_move ? best_score : -best_score;
-        result.move  = chess::uci::moveToUci(best_move);
+        // Commit this depth's result.
+        result.score = white_to_move ? iter.score : -iter.score;
+        result.move  = chess::uci::moveToUci(iter.move);
         result.depth = d;
+        result.nodes = ctx.nodes;
+        prev_score   = iter.score;
+
+        // Best move first at root for next iteration.
+        for (int i = 0; i < (int)root_moves.size(); ++i) {
+            if (root_moves[i] == iter.move) {
+                std::swap(root_moves[0], root_moves[i]);
+                break;
+            }
+        }
+
+        if (std::abs(iter.score) >= MATE_SCORE - MAX_PLY) break;
     }
 
     return result;
