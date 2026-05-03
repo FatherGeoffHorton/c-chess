@@ -93,4 +93,23 @@ Notes.txt — Running log of modifications, bug fixes, and experiments
     - Python binding: search(depth=4, time_ms=0); engine.pyi updated.
     - Smoke test: depth=4 correct; time=500ms reaches depth 5 (depth 6 cut off).
 
+2026-05-03  NMP + LMR + PVS (search.cpp)
+    - Null move pruning: skip side-to-move's turn, search at depth-1-R (R=2 depth≤6,
+      R=3 depth>6).  Six guards: not after a null move, depth≥3, not in check,
+      not near-mate (beta < MATE_SCORE-MAX_PLY), side has non-pawn material
+      (zugzwang guard), static eval ≥ beta (pre-check avoids wasted searches).
+      False mate claims from null search are clamped to beta before returning.
+    - Late move reductions: quiet non-killer moves at index≥3 and depth≥3 are searched
+      at depth-R first (R=1; R=2 when depth≥6 and index≥6).  If that beats alpha,
+      re-search at full depth before the PVS probe.
+    - Principal variation search: all non-first moves probe with null window
+      [-alpha-1,-alpha]; full-window re-search only when probe beats alpha.
+      Applied at both root (search_root) and internal nodes.
+    - has_non_pawn_material() helper for zugzwang guard.
+    - Node counts vs pre-NMP/LMR/PVS baseline:
+        d4: 3,900 → 2,809  (-28%)
+        d5: 34,000 → 5,235  (-85%)
+        d6: 58,572 → 16,448  (-72%)
+      500ms time-budget now reaches depth 8 (was depth 5).
+
 ================================================================================

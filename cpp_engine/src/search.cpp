@@ -7,20 +7,20 @@
 static constexpr int INF        = 2'000'000;
 static constexpr int MATE_SCORE = 1'000'000;
 static constexpr int MAX_PLY    = 64;
-static constexpr int ASP_DELTA  = 25;   // initial aspiration window half-width (cp)
+static constexpr int ASP_DELTA  = 25;
 
 // ── Transposition table ───────────────────────────────────────────────────────
 
-static constexpr uint8_t  BOUND_UPPER = 0;   // all moves failed low  (score ≤ alpha)
-static constexpr uint8_t  BOUND_LOWER = 1;   // a move failed high    (score ≥ beta)
-static constexpr uint8_t  BOUND_EXACT = 2;   // score is exact
+static constexpr uint8_t  BOUND_UPPER = 0;
+static constexpr uint8_t  BOUND_LOWER = 1;
+static constexpr uint8_t  BOUND_EXACT = 2;
 
-static constexpr uint64_t TT_SIZE = 1u << 20;   // 1 M entries ≈ 16 MB
+static constexpr uint64_t TT_SIZE = 1u << 20;
 static constexpr uint64_t TT_MASK = TT_SIZE - 1;
 
 struct TTEntry {
     uint64_t hash  = 0;
-    uint16_t move  = 0;      // raw chess::Move bits; reconstruct with chess::Move(move)
+    uint16_t move  = 0;
     int8_t   depth = -1;
     uint8_t  bound = 0;
     int32_t  score = 0;
@@ -52,7 +52,7 @@ struct SearchCtx {
     int               history[64][64]     = {};
 };
 
-// ── Move ordering ─────────────────────────────────────────────────────────────
+// ── Helpers ───────────────────────────────────────────────────────────────────
 
 static constexpr int PT_VAL[7] = {100, 320, 330, 500, 900, 20'000, 0};
 
@@ -67,13 +67,25 @@ static int stm_eval(const chess::Board& board) {
     return (board.sideToMove() == chess::Color::WHITE) ? v : -v;
 }
 
+// True when the side to move has at least one non-pawn, non-king piece.
+// Used to guard NMP against zugzwang-prone king-and-pawn endings.
+static bool has_non_pawn_material(const chess::Board& board) {
+    chess::Color stm = board.sideToMove();
+    return (board.pieces(chess::PieceType::KNIGHT, stm)
+          | board.pieces(chess::PieceType::BISHOP, stm)
+          | board.pieces(chess::PieceType::ROOK,   stm)
+          | board.pieces(chess::PieceType::QUEEN,  stm)).count() > 0;
+}
+
+// ── Move ordering ─────────────────────────────────────────────────────────────
+//
 // Priority (descending):
 //   TT move      20 000
 //   captures     10 000 + MVV-LVA
 //   killer 0      9 000
 //   killer 1      8 500
 //   quiet check   8 000 + history
-//   other quiet            history   (0 … large)
+//   other quiet            history
 static void order_moves(chess::Movelist& moves, chess::Board& board,
                         const chess::Move* killers,
                         chess::Move tt_move,
@@ -138,8 +150,13 @@ static int qsearch(chess::Board& board, int alpha, int beta, SearchCtx& ctx) {
 
 // ── Negamax alpha-beta ────────────────────────────────────────────────────────
 
+static constexpr int NMP_MIN_DEPTH = 3;
+static constexpr int LMR_MIN_DEPTH = 3;
+static constexpr int LMR_MIN_INDEX = 3;   // start reducing from the 4th move (0-indexed)
+
 static int negamax(chess::Board& board, int depth, int ply,
-                   int alpha, int beta, SearchCtx& ctx) {
+                   int alpha, int beta, SearchCtx& ctx,
+                   bool last_was_null = false) {
     ++ctx.nodes;
     if ((ctx.nodes & 1023) == 0 && Clock::now() >= ctx.deadline)
         ctx.abort = true;
@@ -172,14 +189,81 @@ static int negamax(chess::Board& board, int depth, int ply,
 
     if (depth == 0) return qsearch(board, alpha, beta, ctx);
 
+    const bool in_check = board.inCheck();
+
+    // ── Null move pruning ─────────────────────────────────────────────────────
+    // Guards: not after a null move, minimum depth, not in check,
+    //         not near mate, side has non-pawn material (no zugzwang),
+    //         static eval already at least as good as beta (position is strong).
+    if (!last_was_null
+        && depth >= NMP_MIN_DEPTH
+        && !in_check
+        && beta < MATE_SCORE - MAX_PLY
+        && has_non_pawn_material(board)
+        && stm_eval(board) >= beta) {
+
+        const int R = (depth > 6) ? 3 : 2;
+        board.makeNullMove();
+        int null_score = -negamax(board, depth - 1 - R, ply + 1,
+                                  -beta, -beta + 1, ctx, /*last_was_null=*/true);
+        board.unmakeNullMove();
+
+        if (ctx.abort) return 0;
+
+        if (null_score >= beta) {
+            // Avoid returning a false mate claim from a null search.
+            if (null_score >= MATE_SCORE - MAX_PLY) null_score = beta;
+            return null_score;
+        }
+    }
+
     order_moves(moves, board, ctx.killers[ply], tt_move, ctx.history);
 
     chess::Move best_move  = moves[0];
     int         best_score = -INF;
 
     for (int i = 0; i < (int)moves.size(); ++i) {
+        const bool is_capture = board.isCapture(moves[i]);
+        const bool is_killer  = (moves[i] == ctx.killers[ply][0] ||
+                                 moves[i] == ctx.killers[ply][1]);
+
         board.makeMove(moves[i]);
-        int score = -negamax(board, depth - 1, ply + 1, -beta, -alpha, ctx);
+
+        int score;
+
+        if (i == 0) {
+            // PV move: full window, full depth.
+            score = -negamax(board, depth - 1, ply + 1, -beta, -alpha, ctx);
+        } else {
+            // ── Late move reductions ──────────────────────────────────────────
+            // Reduce quiet non-killer moves ordered late in the list.
+            // The reduced search uses a null window; if it exceeds alpha we
+            // re-search at full depth (still null window first via PVS below).
+            int search_depth = depth - 1;
+            bool reduced = false;
+
+            if (i >= LMR_MIN_INDEX
+                && depth >= LMR_MIN_DEPTH
+                && !is_capture
+                && !is_killer
+                && !in_check) {
+                int R = 1 + (depth >= 6 && i >= 6 ? 1 : 0);
+                search_depth -= R;
+                reduced = true;
+            }
+
+            // ── PVS null-window probe ─────────────────────────────────────────
+            score = -negamax(board, search_depth, ply + 1, -alpha - 1, -alpha, ctx);
+
+            // LMR failed high: re-search at full depth with null window.
+            if (!ctx.abort && reduced && score > alpha)
+                score = -negamax(board, depth - 1, ply + 1, -alpha - 1, -alpha, ctx);
+
+            // PVS fail: score is better than alpha; full-window re-search.
+            if (!ctx.abort && score > alpha && score < beta)
+                score = -negamax(board, depth - 1, ply + 1, -beta, -alpha, ctx);
+        }
+
         board.unmakeMove(moves[i]);
 
         if (ctx.abort) return 0;
@@ -190,7 +274,7 @@ static int negamax(chess::Board& board, int depth, int ply,
         }
         if (score > alpha) alpha = score;
         if (score >= beta) {
-            if (!board.isCapture(moves[i])) {
+            if (!is_capture) {
                 if (moves[i] != ctx.killers[ply][0]) {
                     ctx.killers[ply][1] = ctx.killers[ply][0];
                     ctx.killers[ply][0] = moves[i];
@@ -219,6 +303,8 @@ static int negamax(chess::Board& board, int depth, int ply,
 
 struct RootResult { int score; chess::Move move; };
 
+// PVS at the root: first move gets full window; subsequent moves get a null-window
+// probe and only earn a full re-search if they beat alpha.
 static RootResult search_root(chess::Board& board,
                                chess::Movelist& root_moves,
                                int depth, int alpha, int beta,
@@ -228,7 +314,16 @@ static RootResult search_root(chess::Board& board,
 
     for (int i = 0; i < (int)root_moves.size(); ++i) {
         board.makeMove(root_moves[i]);
-        int score = -negamax(board, depth - 1, 1, -beta, -alpha, ctx);
+
+        int score;
+        if (i == 0) {
+            score = -negamax(board, depth - 1, 1, -beta, -alpha, ctx);
+        } else {
+            score = -negamax(board, depth - 1, 1, -alpha - 1, -alpha, ctx);
+            if (!ctx.abort && score > alpha && score < beta)
+                score = -negamax(board, depth - 1, 1, -beta, -alpha, ctx);
+        }
+
         board.unmakeMove(root_moves[i]);
 
         if (ctx.abort) return {best_score, best_move};
@@ -262,7 +357,6 @@ SearchResult search(chess::Board& board, int max_depth, int time_ms) {
 
     for (int d = 1; d <= depth_limit && !ctx.abort; ++d) {
 
-        // Aspiration windows: narrow band from depth 3+, widen exponentially on failure.
         int delta  = ASP_DELTA;
         int asp_lo = (d >= 3) ? prev_score - delta : -INF;
         int asp_hi = (d >= 3) ? prev_score + delta :  INF;
@@ -274,29 +368,25 @@ SearchResult search(chess::Board& board, int max_depth, int time_ms) {
             if (ctx.abort) break;
 
             if (iter.score <= asp_lo) {
-                // Fail-low: widen alpha, pull beta inward.
                 asp_hi = (asp_lo + asp_hi + 1) / 2;
                 asp_lo = std::max(iter.score - delta, -INF);
                 delta  = std::min(delta * 2, INF / 2);
             } else if (iter.score >= asp_hi) {
-                // Fail-high: widen beta.
                 asp_hi = std::min(iter.score + delta, INF);
                 delta  = std::min(delta * 2, INF / 2);
             } else {
-                break;  // score is within window — exact
+                break;
             }
         }
 
         if (ctx.abort) break;
 
-        // Commit this depth's result.
         result.score = white_to_move ? iter.score : -iter.score;
         result.move  = chess::uci::moveToUci(iter.move);
         result.depth = d;
         result.nodes = ctx.nodes;
         prev_score   = iter.score;
 
-        // Best move first at root for next iteration.
         for (int i = 0; i < (int)root_moves.size(); ++i) {
             if (root_moves[i] == iter.move) {
                 std::swap(root_moves[0], root_moves[i]);
