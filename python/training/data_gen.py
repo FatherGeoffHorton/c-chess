@@ -32,6 +32,39 @@ import chess
 import chess.pgn
 import numpy as np
 
+# ── Pure-Python feature extractor ────────────────────────────────────────────
+# Mirrors features.cpp / features.hpp exactly so data gen needs no C++ build.
+# Layout: 18 planes × 64 squares = 1152 floats
+#   0-5   White P N B R Q K
+#   6-11  Black P N B R Q K
+#   12-15 Castling WK WQ BK BQ  (plane filled with 1s)
+#   16    Side to move  (1.0 = White)
+#   17    En-passant square
+
+_PIECE_TYPES = [chess.PAWN, chess.KNIGHT, chess.BISHOP,
+                chess.ROOK, chess.QUEEN,  chess.KING]
+
+
+def board_to_tensor(board: chess.Board) -> np.ndarray:
+    t = np.zeros(1152, dtype=np.float32)
+    for ci, color in enumerate((chess.WHITE, chess.BLACK)):
+        for ti, pt in enumerate(_PIECE_TYPES):
+            plane = ci * 6 + ti
+            for sq in board.pieces(pt, color):
+                t[plane * 64 + sq] = 1.0
+    if board.has_kingside_castling_rights(chess.WHITE):  t[12 * 64:13 * 64] = 1.0
+    if board.has_queenside_castling_rights(chess.WHITE): t[13 * 64:14 * 64] = 1.0
+    if board.has_kingside_castling_rights(chess.BLACK):  t[14 * 64:15 * 64] = 1.0
+    if board.has_queenside_castling_rights(chess.BLACK): t[15 * 64:16 * 64] = 1.0
+    if board.turn == chess.WHITE:
+        t[16 * 64:17 * 64] = 1.0
+    # Set ep plane only when a legal capture exists — mirrors Disservin enpassantSq()
+    # which returns NO_SQ when no adjacent pawn can capture.
+    if board.ep_square is not None and any(
+            board.is_en_passant(m) for m in board.legal_moves):
+        t[17 * 64 + board.ep_square] = 1.0
+    return t
+
 _PROJECT_ROOT = str(Path(__file__).resolve().parents[2])
 
 # ── Stockfish helpers ────────────────────────────────────────────────────���────
@@ -90,12 +123,11 @@ def _label_batch(fens: list[str], sf_depth: int,
     """
     Label a list of FEN strings using a single Stockfish process.
     Returns a list of sample dicts (features, value, policy_idx, policy_wt).
-    Called inside a worker process.
+    Called inside a worker process.  Pure Python — no C++ engine required.
     """
     sys.path.insert(0, _PROJECT_ROOT)
     sys.path.insert(0, str(Path(_PROJECT_ROOT) / "python"))
 
-    from engine import Position
     from training.move_encoding import move_to_index
 
     sf = _sf_start()
@@ -107,8 +139,7 @@ def _label_batch(fens: list[str], sf_depth: int,
             if not pvs:
                 continue
 
-            pos      = Position(fen)
-            features = np.array(pos.to_tensor(), dtype=np.float32)
+            features = board_to_tensor(chess.Board(fen))
 
             # Value label: best score is from side-to-move's POV;
             # our value head is White's POV, so negate for Black.
