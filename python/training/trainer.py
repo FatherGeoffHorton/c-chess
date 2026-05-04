@@ -210,6 +210,8 @@ class Trainer:
         path.parent.mkdir(parents=True, exist_ok=True)
         torch.save({
             "step":      self.step,
+            "n_filters": self.model.n_filters,
+            "n_blocks":  self.model.n_blocks,
             "model":     self.model.state_dict(),
             "optimizer": self.optimizer.state_dict(),
         }, path)

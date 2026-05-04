@@ -144,6 +144,12 @@ Notes.txt — Running log of modifications, bug fixes, and experiments
       Live progress bar with [####----] visual, %, pos/s rate, and ETA;
       updates every 0.5 s via \r-overwrite.
 
+2026-05-03  Fix ONNX export architecture mismatch
+    - trainer.py: checkpoint now stores n_filters and n_blocks alongside weights.
+    - export_onnx.py: reads n_filters/n_blocks from checkpoint to construct the
+      correct ChessNet size before loading state_dict.  Fallback to 128/6 for
+      checkpoints saved before this fix.
+
 2026-05-03  Self-play trainer (run_selfplay.py)
     - selfplay/worker.py rewritten: uses C++ pos.search(depth) for move selection
       (alpha-beta, no MCTS), correct 8×8×73 move encoding, initializer-pattern

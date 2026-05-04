@@ -18,8 +18,11 @@ from .model import ChessNet, TENSOR_SIZE
 
 
 def export(ckpt_path: str, out_path: str, tag: str = "midgame") -> None:
-    model = ChessNet()
     ckpt  = torch.load(ckpt_path, map_location="cpu", weights_only=True)
+    model = ChessNet(
+        n_filters=ckpt.get("n_filters", 128),
+        n_blocks =ckpt.get("n_blocks",  6),
+    )
     model.load_state_dict(ckpt["model"])
     model.eval()
 
