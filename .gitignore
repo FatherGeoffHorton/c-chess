@@ -23,6 +23,7 @@ models/
 # Logs and config state
 logs/
 config/
+error.txt
 
 # macOS
 .DS_Store

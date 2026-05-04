@@ -13,8 +13,9 @@ Each .npz chunk contains arrays:
     policy_idx  int16  [chunk, n_pv]   top-N move indices in [0, 4672)
     policy_wt   float32[chunk, n_pv]   softmax weights  (sum to 1 per row)
 
-Parallel execution: one Stockfish process per worker, each processing a
-batch of FENs.  Same ProcessPoolExecutor pattern as run_elo_estimate.py.
+Parallel execution: one Stockfish process per worker (via initializer),
+each handling individual FENs submitted as separate futures.  This gives
+a per-position progress bar with rate and ETA.
 """
 from __future__ import annotations
 
@@ -67,7 +68,7 @@ def board_to_tensor(board: chess.Board) -> np.ndarray:
 
 _PROJECT_ROOT = str(Path(__file__).resolve().parents[2])
 
-# ── Stockfish helpers ────────────────────────────────────────────────────���────
+# ── Stockfish helpers ─────────────────────────────────────────────────────────
 
 def _sf_start() -> subprocess.Popen:
     sf = subprocess.Popen(
@@ -116,67 +117,66 @@ def _sf_analyse(sf: subprocess.Popen, fen: str,
     return [best[i] for i in sorted(best) if i in best]
 
 
-# ── Per-worker function (top-level for pickling) ──────────────────────────────
+# ── Per-worker persistent state ───────────────────────────────────────────────
 
-def _label_batch(fens: list[str], sf_depth: int,
-                 n_pv: int, temperature: float) -> list[dict]:
+_worker_sf          = None
+_worker_depth: int  = 10
+_worker_npv:   int  = 5
+_worker_move_to_index = None
+
+
+def _worker_init(sf_depth: int, n_pv: int) -> None:
     """
-    Label a list of FEN strings using a single Stockfish process.
-    Returns a list of sample dicts (features, value, policy_idx, policy_wt).
-    Called inside a worker process.  Pure Python — no C++ engine required.
+    Initializer for each worker process.  Starts one Stockfish instance that
+    persists for the lifetime of the worker, and imports move_to_index once.
     """
+    global _worker_sf, _worker_depth, _worker_npv, _worker_move_to_index
     sys.path.insert(0, _PROJECT_ROOT)
     sys.path.insert(0, str(Path(_PROJECT_ROOT) / "python"))
-
     from training.move_encoding import move_to_index
+    _worker_move_to_index = move_to_index
+    _worker_depth         = sf_depth
+    _worker_npv           = n_pv
+    _worker_sf            = _sf_start()
 
-    sf = _sf_start()
-    results = []
 
-    try:
-        for fen in fens:
-            pvs = _sf_analyse(sf, fen, sf_depth, n_pv)
-            if not pvs:
-                continue
+def _label_one(fen: str, temperature: float) -> dict | None:
+    """
+    Label a single FEN using the worker-local Stockfish process.
+    Returns a sample dict or None if Stockfish returns no moves.
+    Called inside a worker process — uses module-level globals set by _worker_init.
+    """
+    pvs = _sf_analyse(_worker_sf, fen, _worker_depth, _worker_npv)
+    if not pvs:
+        return None
 
-            features = board_to_tensor(chess.Board(fen))
+    features = board_to_tensor(chess.Board(fen))
 
-            # Value label: best score is from side-to-move's POV;
-            # our value head is White's POV, so negate for Black.
-            best_cp   = pvs[0][1]
-            stm_white = fen.split()[1] == 'w'
-            white_cp  = best_cp if stm_white else -best_cp
-            value     = np.float32(math.tanh(white_cp / 600.0))
+    best_cp   = pvs[0][1]
+    stm_white = fen.split()[1] == 'w'
+    white_cp  = best_cp if stm_white else -best_cp
+    value     = np.float32(math.tanh(white_cp / 600.0))
 
-            # Policy label: softmax over top-N scores with temperature.
-            moves  = [m for m, _ in pvs]
-            scores = np.array([s for _, s in pvs], dtype=np.float64)
-            scores = (scores - scores[0]) / max(temperature, 1e-6)
-            weights = np.exp(scores).astype(np.float32)
-            weights /= weights.sum()
+    moves  = [m for m, _ in pvs]
+    scores = np.array([s for _, s in pvs], dtype=np.float64)
+    scores = (scores - scores[0]) / max(temperature, 1e-6)
+    weights = np.exp(scores).astype(np.float32)
+    weights /= weights.sum()
 
-            indices = np.zeros(n_pv, dtype=np.int16)
-            wts     = np.zeros(n_pv, dtype=np.float32)
-            for j, (m, w) in enumerate(zip(moves, weights)):
-                idx = move_to_index(m)
-                if idx is not None:
-                    indices[j] = idx
-                    wts[j]     = w
+    indices = np.zeros(_worker_npv, dtype=np.int16)
+    wts     = np.zeros(_worker_npv, dtype=np.float32)
+    for j, (m, w) in enumerate(zip(moves, weights)):
+        idx = _worker_move_to_index(m)
+        if idx is not None:
+            indices[j] = idx
+            wts[j]     = w
 
-            results.append({
-                "features":   features,
-                "value":      value,
-                "policy_idx": indices,
-                "policy_wt":  wts,
-            })
-    finally:
-        try:
-            sf.stdin.write("quit\n"); sf.stdin.flush()
-            sf.wait(timeout=3)
-        except Exception:
-            sf.kill()
-
-    return results
+    return {
+        "features":   features,
+        "value":      value,
+        "policy_idx": indices,
+        "policy_wt":  wts,
+    }
 
 
 # ── PGN sampler ───────────────────────────────────────────────────────────────
@@ -197,7 +197,6 @@ def _sample_fens(pgn_path: str, n_positions: int,
             if game is None:
                 break
 
-            # Collect eligible nodes
             nodes = []
             node  = game
             ply   = 0
@@ -213,6 +212,24 @@ def _sample_fens(pgn_path: str, n_positions: int,
             chosen = rng.choice(nodes)
             yield chosen.board().fen()
             needed -= 1
+
+
+# ── Progress bar helper ───────────────────────────────────────────────────────
+
+def _render_bar(done: int, total: int, rate: float,
+                labeled: int, width: int = 30) -> str:
+    frac  = done / max(total, 1)
+    filled = int(frac * width)
+    bar   = "#" * filled + "-" * (width - filled)
+    pct   = frac * 100
+    eta_s = (total - done) / max(rate, 1e-3)
+    if eta_s < 3600:
+        eta = f"{int(eta_s//60):02d}:{int(eta_s%60):02d}"
+    else:
+        eta = f"{eta_s/3600:.1f}h"
+    return (f"\r  [{bar}] {pct:5.1f}%  "
+            f"{done:>7}/{total}  labeled={labeled:>7}  "
+            f"{rate:5.1f}/s  ETA {eta}   ")
 
 
 # ── Main generation function ──────────────────────────────────────────────────
@@ -235,32 +252,39 @@ def generate(pgn_path: str, out_dir: str, n_positions: int,
     fens = list(_sample_fens(pgn_path, n_positions))
     print(f"  Sampled {len(fens):,} FENs in {time.time()-t0:.1f}s")
 
-    # Split into per-worker batches
-    batch_size = max(1, math.ceil(len(fens) / n_workers))
-    batches    = [fens[i:i + batch_size] for i in range(0, len(fens), batch_size)]
-
+    total = len(fens)
     print(f"  Labelling with Stockfish depth={sf_depth}, MultiPV={n_pv}, "
-          f"{len(batches)} workers …\n")
+          f"{n_workers} workers …")
 
     all_samples: list[dict] = []
-    done = 0
-    t1   = time.time()
+    done       = 0
+    labeled    = 0
+    t1         = time.time()
+    last_print = t1
 
-    with ProcessPoolExecutor(max_workers=n_workers) as pool:
-        futures = {
-            pool.submit(_label_batch, b, sf_depth, n_pv, temperature): len(b)
-            for b in batches
-        }
+    with ProcessPoolExecutor(
+            max_workers=n_workers,
+            initializer=_worker_init,
+            initargs=(sf_depth, n_pv)) as pool:
+
+        futures = {pool.submit(_label_one, fen, temperature): fen
+                   for fen in fens}
+
         try:
             for fut in as_completed(futures):
-                batch_results = fut.result()
-                all_samples.extend(batch_results)
-                done += futures[fut]
-                elapsed = time.time() - t1
-                rate    = done / max(elapsed, 0.1)
-                print(f"\r  {done:>6}/{len(fens)}  "
-                      f"labeled={len(all_samples):>6}  "
-                      f"{rate:.0f} pos/s   ", end="", flush=True)
+                done += 1
+                result = fut.result()
+                if result is not None:
+                    all_samples.append(result)
+                    labeled += 1
+
+                now = time.time()
+                if now - last_print >= 0.5 or done == total:
+                    rate = done / max(now - t1, 1e-3)
+                    print(_render_bar(done, total, rate, labeled),
+                          end="", flush=True)
+                    last_print = now
+
         except KeyboardInterrupt:
             print("\n  Interrupted — saving collected samples …")
             for f in futures:

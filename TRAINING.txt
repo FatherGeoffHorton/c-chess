@@ -1,44 +1,99 @@
 ================================================================================
 TRAINING.txt — Current TUI options for each training program
 ================================================================================
-Keep this file in sync with the FIELDS lists in each script.
+Keep this file in sync with the FIELDS / DEFAULTS lists in each script.
 
---------------------------------------------------------------------------------
+Run any script with:  conda run -n AI python python/scripts/<script>.py
+
+────────────────────────────────────────────────────────────────────────────────
+python/scripts/run_data_gen.py
+────────────────────────────────────────────────────────────────────────────────
+Generate Stockfish-labelled .npz training data from a PGN file.
+
+Field           Type        Default             Description
+─────────────── ──────────  ──────────────────  ────────────────────────────────
+pgn_path        opt_path    shuffled.pgn        Source PGN file
+out_dir         str         data/imitation      Output directory for .npz chunks
+n_positions     int         500000              Positions to generate
+sf_depth        int         10                  Stockfish analysis depth
+n_pv            int         5                   Top-N moves (MultiPV)
+temperature     float       50.0                Policy temperature in centipawns
+n_workers       int         0                   Parallel workers (0 = auto)
+chunk_size      int         10000               Positions per .npz chunk
+
+────────────────────────────────────────────────────────────────────────────────
 python/scripts/run_training.py
---------------------------------------------------------------------------------
-Field               Type        Default         Description
-─────────────────── ──────────  ──────────────  ──────────────────────────────
-network             str         midgame         "midgame" or "endgame"
-phase               str         imitation       "imitation" (Stockfish) or "selfplay"
-pgn_path            opt_path    shuffled.pgn    Source PGN for imitation phase
-stockfish_depth     int         8               Stockfish analysis depth
-batch_size          int         256             Training batch size
-lr                  float       0.001           Learning rate
-n_filters           int         128             Conv filters per residual block
-n_blocks            int         6               Number of residual blocks
-max_iters           int         -1              Training iterations (-1 = endless)
-checkpoint_freq     int         100             Save checkpoint every N iterations
-resume              ckpt_path   (none)          Resume from checkpoint file
-device              opt_str     (auto)          cpu | gpu | (blank = auto)
+────────────────────────────────────────────────────────────────────────────────
+Train midgame or endgame ChessNet on imitation data (.npz chunks).
+Auto-exports ONNX to models/exported/<network>.onnx after the final epoch.
 
---------------------------------------------------------------------------------
+Field           Type        Default             Description
+─────────────── ──────────  ──────────────────  ────────────────────────────────
+network         str         endgame             "midgame" or "endgame"
+data_dir        opt_path    data/imitation      Directory of .npz chunk files
+n_filters       int         128                 Conv filters per residual block
+n_blocks        int         6                   Number of residual blocks
+batch_size      int         256                 Training batch size
+lr              float       0.001               Learning rate
+value_weight    float       1.0                 Value loss weight relative to policy
+epochs          int         20                  Training epochs
+ckpt_every      int         5                   Save checkpoint every N epochs
+resume          str         (blank)             Path to .pt checkpoint to resume
+device          str         (blank)             cpu | gpu | blank = auto
+
+────────────────────────────────────────────────────────────────────────────────
 python/scripts/run_selfplay.py
---------------------------------------------------------------------------------
-Field               Type        Default         Description
-─────────────────── ──────────  ──────────────  ──────────────────────────────
-mid_ckpt            ckpt_path   (none)          Midgame network checkpoint
-end_ckpt            ckpt_path   (none)          Endgame network checkpoint
-num_games           int         100             Games to generate
-temperature         float       1.0             Move sampling temperature
-max_moves           int         500             Max moves per game before adjudication
-device              opt_str     (auto)          cpu | gpu | (blank = auto)
+────────────────────────────────────────────────────────────────────────────────
+Self-play data generation (future phase — infrastructure wired, play loop TODO).
 
---------------------------------------------------------------------------------
+Field           Type        Default             Description
+─────────────── ──────────  ──────────────────  ────────────────────────────────
+mid_ckpt        ckpt_path   (none)              Midgame network checkpoint
+end_ckpt        ckpt_path   (none)              Endgame network checkpoint
+num_games       int         100                 Games to generate
+temperature     float       1.0                 Move sampling temperature
+max_moves       int         500                 Max moves per game before adjudication
+device          opt_str     (auto)              cpu | gpu | blank = auto
+
+────────────────────────────────────────────────────────────────────────────────
+python/scripts/run_match.py
+────────────────────────────────────────────────────────────────────────────────
+Run a match between two agents and record results to PGN + CSV.
+
+Field           Type        Default             Description
+─────────────── ──────────  ──────────────────  ────────────────────────────────
+player_a        str         alphabeta           random | alphabeta | stockfish
+player_b        str         stockfish           random | alphabeta | stockfish
+n_games         int         10                  Number of games
+ab_depth        int         4                   Alpha-beta search depth
+sf_elo          int         1500                Stockfish ELO limit (0 = unlimited)
+sf_time_ms      int         100                 Stockfish ms per move
+pgn_out         str         logs/match.pgn      PGN output path
+
+────────────────────────────────────────────────────────────────────────────────
+python/scripts/run_elo_estimate.py
+────────────────────────────────────────────────────────────────────────────────
+Estimate agent ELO by playing gauntlets against Stockfish at fixed skill levels.
+
+Field           Type        Default             Description
+─────────────── ──────────  ──────────────────  ────────────────────────────────
+agent           str         alphabeta           random | alphabeta
+ab_depth        int         4                   Alpha-beta search depth
+sf_time_ms      int         100                 Stockfish ms per move
+games_per_level int         40                  Max games per ELO level
+sf_elo_levels   str         1320,1400,1500,     Stockfish ELO levels to test
+                            1600,1800
+confidence      int         90                  % confidence for early stop (80/90/95/99)
+n_workers       int         0                   Parallel workers (0 = auto)
+
+────────────────────────────────────────────────────────────────────────────────
 python/scripts/benchmark_engine.py
---------------------------------------------------------------------------------
-Field               Type        Default         Description
-─────────────────── ──────────  ──────────────  ──────────────────────────────
-positions           int         100000          Target position count
-depth               int         4               Random playout depth
+────────────────────────────────────────────────────────────────────────────────
+Measure C++ engine move-generation speed (positions/sec).
+
+Field           Type        Default             Description
+─────────────── ──────────  ──────────────────  ────────────────────────────────
+positions       int         100000              Target position count
+depth           int         4                   Random playout depth
 
 ================================================================================

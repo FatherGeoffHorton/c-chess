@@ -138,5 +138,19 @@ Notes.txt — Running log of modifications, bug fixes, and experiments
       7-11 piece range; greedy or temperature sampling from masked policy.
     - Smoke tested: model forward pass (4672 policy, correct shapes), move encoding
       round-trips, NPZDataset load.
+    - data_gen.py refactored: one future per FEN (was one future per worker batch).
+      ProcessPoolExecutor initializer starts a persistent Stockfish per worker;
+      _label_batch replaced by _label_one(fen, temperature).
+      Live progress bar with [####----] visual, %, pos/s rate, and ETA;
+      updates every 0.5 s via \r-overwrite.
+
+2026-05-03  Build infrastructure
+    - CMakeLists.txt created at project root (was CMakeLists.txt.mac; same content,
+      works on macOS, Linux, and WSL2 Fedora without modification).
+    - cmake/toolchain-mingw64.cmake: cross-compile chess_engine.cp311-win_amd64.pyd
+      for Windows x86-64 from a Fedora host using mingw64-gcc-c++.
+      Requires Windows Python 3.11 headers/import lib pointed to by WIN_PYTHON_PREFIX.
+    - BUILDING.txt: step-by-step build instructions for macOS, Fedora/WSL2, and
+      Windows cross-compilation from Fedora.
 
 ================================================================================
