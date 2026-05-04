@@ -144,6 +144,16 @@ Notes.txt — Running log of modifications, bug fixes, and experiments
       Live progress bar with [####----] visual, %, pos/s rate, and ETA;
       updates every 0.5 s via \r-overwrite.
 
+2026-05-03  Endgame-targeted data generation
+    - data_gen.py: added _sample_endgame_fens() — walks every position in every
+      game and yields all positions with <9 pieces, subsampled by stride to reduce
+      within-game correlation.  generate() gains target="all"|"endgame" and
+      eg_stride parameters.
+    - run_data_gen.py: new target and eg_stride TUI fields.
+    - TRAINING.txt Phase 0 now documents two runs: 0a (general, target=all) and
+      0b (endgame-targeted, target=endgame, out_dir=data/imitation_endgame).
+      Phase 1 updated to use data/imitation_endgame as data_dir.
+
 2026-05-03  Fix ONNX export architecture mismatch
     - trainer.py: checkpoint now stores n_filters and n_blocks alongside weights.
     - export_onnx.py: reads n_filters/n_blocks from checkpoint to construct the

@@ -26,26 +26,46 @@ Evaluation (run any time):
 
 Phase 0 — Generate imitation data
 ----------------------------------
-Run once.  Produces data/imitation/chunk_*.npz used by both networks.
+Run TWICE: once for general data, once targeted at endgame positions.
+
+Run 0a — general data (one random position per game, ply 10–120):
 
   pgn_path     shuffled.pgn
-  n_positions  500,000           (more = better; one position sampled per game)
+  out_dir      data/imitation
+  n_positions  500,000
+  target       all
   sf_depth     10
   n_pv         5
-  temperature  50.0 cp           (controls softness of policy labels)
+  temperature  50.0 cp
   n_workers    0  (auto)
 
-Expected output: ~50 chunk files, ~4 GB.
-Of the 500K positions, roughly 15K will be endgame and ~485K midgame.
+  Expected output: ~50 chunk files.  Of 500K positions, ~15K endgame / ~485K midgame.
+
+Run 0b — endgame-targeted data (every position with <9 pieces, strided):
+
+  pgn_path     shuffled.pgn
+  out_dir      data/imitation_endgame
+  n_positions  200,000           (or as many as the PGN contains)
+  target       endgame
+  eg_stride    3                 (sample every 3rd endgame position per game)
+  sf_depth     10
+  n_pv         5
+  temperature  50.0 cp
+  n_workers    0  (auto)
+
+  Expected output: 10–50 chunk files depending on PGN endgame content.
+  Use data/imitation_endgame as data_dir when training the endgame network.
 
 
 Phase 1 — Endgame imitation
 -----------------------------
-Train on positions with <9 total pieces.  The dataset is small (~15K after
-filtering) so use a smaller model to limit overfitting.
+Train on positions with <9 total pieces.  Use the dedicated endgame dataset
+from run 0b (data/imitation_endgame) for a much larger training set.
+If 0b has not been run yet, fall back to data/imitation (only ~15K positions —
+use a smaller model in that case: n_blocks=4, n_filters=64).
 
   network      endgame
-  data_dir     data/imitation
+  data_dir     data/imitation_endgame   ← from run 0b
   n_filters    64              ← smaller than default; reduces overfitting
   n_blocks     4               ← smaller than default
   lr           0.001
@@ -127,6 +147,8 @@ Field           Type        Default             Description
 pgn_path        opt_path    shuffled.pgn        Source PGN file
 out_dir         str         data/imitation      Output directory for .npz chunks
 n_positions     int         500000              Positions to generate
+target          str         all                 all = one random/game; endgame = all <9-piece positions
+eg_stride       int         3                   In endgame mode: sample every Nth position (reduces correlation)
 sf_depth        int         10                  Stockfish analysis depth
 n_pv            int         5                   Top-N moves (MultiPV)
 temperature     float       50.0                Policy temperature in centipawns

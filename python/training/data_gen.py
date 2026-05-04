@@ -214,6 +214,48 @@ def _sample_fens(pgn_path: str, n_positions: int,
             needed -= 1
 
 
+# ── Endgame-targeted sampler ──────────────────────────────────────────────────
+
+_ENDGAME_THRESHOLD = 9   # mirrors dataset.py
+
+
+def _sample_endgame_fens(pgn_path: str, n_positions: int,
+                          min_ply: int = 10,
+                          stride: int = 3) -> Iterator[str]:
+    """
+    Stream through the PGN file yielding every position with <9 total pieces,
+    subsampled by `stride` to reduce correlation within a single game.
+
+    Unlike _sample_fens (one random position per game), this walks every move
+    in every game and keeps all qualifying endgame positions, making it possible
+    to collect hundreds of thousands of endgame positions from the same PGN.
+    """
+    needed = n_positions
+
+    with open(pgn_path, encoding="utf-8", errors="replace") as fh:
+        while needed > 0:
+            game = chess.pgn.read_game(fh)
+            if game is None:
+                break
+
+            node = game
+            ply  = 0
+            eg_ply = 0   # counter within the endgame stretch of this game
+            while node.variations and needed > 0:
+                node = node.variations[0]
+                ply += 1
+                if ply < min_ply:
+                    continue
+                board = node.board()
+                if len(board.piece_map()) < _ENDGAME_THRESHOLD:
+                    if eg_ply % stride == 0:
+                        yield board.fen()
+                        needed -= 1
+                    eg_ply += 1
+                else:
+                    eg_ply = 0   # reset stride counter when leaving endgame
+
+
 # ── Progress bar helper ───────────────────────────────────────────────────────
 
 def _render_bar(done: int, total: int, rate: float,
@@ -236,20 +278,29 @@ def _render_bar(done: int, total: int, rate: float,
 
 def generate(pgn_path: str, out_dir: str, n_positions: int,
              sf_depth: int, n_pv: int, temperature: float,
-             n_workers: int, chunk_size: int = 10_000) -> None:
+             n_workers: int, chunk_size: int = 10_000,
+             target: str = "all", eg_stride: int = 3) -> None:
     """
     Generate n_positions labeled samples and write them to out_dir as
     .npz chunks of chunk_size rows each.
+
+    target="all"     — one random position per game (ply 10–120)
+    target="endgame" — every position with <9 pieces (strided), for
+                       building a large dedicated endgame dataset
     """
     out_path = Path(out_dir)
     out_path.mkdir(parents=True, exist_ok=True)
 
     n_workers = n_workers or (os.cpu_count() or 2)
 
-    print(f"\n  Collecting {n_positions:,} positions from {Path(pgn_path).name} …")
+    label = "endgame positions" if target == "endgame" else "positions"
+    print(f"\n  Collecting {n_positions:,} {label} from {Path(pgn_path).name} …")
     t0 = time.time()
 
-    fens = list(_sample_fens(pgn_path, n_positions))
+    if target == "endgame":
+        fens = list(_sample_endgame_fens(pgn_path, n_positions, stride=eg_stride))
+    else:
+        fens = list(_sample_fens(pgn_path, n_positions))
     print(f"  Sampled {len(fens):,} FENs in {time.time()-t0:.1f}s")
 
     total = len(fens)

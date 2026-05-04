@@ -26,6 +26,8 @@ DEFAULTS: dict = {
     "pgn_path":    "shuffled.pgn",
     "out_dir":     "data/imitation",
     "n_positions": 500_000,
+    "target":      "all",    # "all" or "endgame"
+    "eg_stride":   3,        # sample every Nth endgame position (endgame mode only)
     "sf_depth":    10,
     "n_pv":        5,
     "temperature": 50.0,   # cp — controls peakedness of policy soft labels
@@ -34,14 +36,16 @@ DEFAULTS: dict = {
 }
 
 FIELDS = [
-    ("pgn_path",    "PGN file",                        "opt_path"),
-    ("out_dir",     "Output directory",                "str"),
-    ("n_positions", "Positions to generate",           "int"),
-    ("sf_depth",    "Stockfish depth",                 "int"),
-    ("n_pv",        "Top-N moves (MultiPV)",           "int"),
-    ("temperature", "Policy temperature (cp)",         "float"),
-    ("n_workers",   "Parallel workers  (0 = auto)",    "int"),
-    ("chunk_size",  "Positions per .npz chunk",        "int"),
+    ("pgn_path",    "PGN file",                              "opt_path"),
+    ("out_dir",     "Output directory",                      "str"),
+    ("n_positions", "Positions to generate",                 "int"),
+    ("target",      "Position target  (all | endgame)",      "str"),
+    ("eg_stride",   "Endgame stride  (1=all, 3=every 3rd)",  "int"),
+    ("sf_depth",    "Stockfish depth",                       "int"),
+    ("n_pv",        "Top-N moves (MultiPV)",                 "int"),
+    ("temperature", "Policy temperature (cp)",               "float"),
+    ("n_workers",   "Parallel workers  (0 = auto)",          "int"),
+    ("chunk_size",  "Positions per .npz chunk",              "int"),
 ]
 
 
@@ -63,6 +67,8 @@ def main():
         temperature = float(cfg["temperature"]),
         n_workers   = int(cfg["n_workers"]) or (os.cpu_count() or 2),
         chunk_size  = int(cfg["chunk_size"]),
+        target      = cfg["target"],
+        eg_stride   = int(cfg["eg_stride"]),
     )
 
 
