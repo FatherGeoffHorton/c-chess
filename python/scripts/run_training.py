@@ -38,6 +38,8 @@ DEFAULTS: dict = {
     "value_weight":   1.0,
     "epochs":         20,
     "ckpt_every":     5,               # save checkpoint every N epochs
+    "val_split":      0.1,             # fraction held out for validation
+    "patience":       5,               # early-stop after N non-improving epochs
     "resume":         "",              # path to .pt checkpoint, or empty
     "device":         "",              # cpu | gpu | "" = auto
 }
@@ -52,6 +54,8 @@ FIELDS = [
     ("value_weight", "Value loss weight",              "float"),
     ("epochs",       "Epochs",                         "int"),
     ("ckpt_every",   "Checkpoint every N epochs",      "int"),
+    ("val_split",    "Validation split  (0–1)",        "float"),
+    ("patience",     "Early-stop patience  (epochs)",  "int"),
     ("resume",       "Resume checkpoint  (opt)",       "str"),
     ("device",       "Device  (cpu|gpu|blank=auto)",   "str"),
 ]
@@ -59,9 +63,10 @@ FIELDS = [
 
 def _fmt(metrics: dict) -> str:
     return (f"  epoch {metrics['epoch']:>3}"
-            f"  total={metrics['total_loss']:.4f}"
-            f"  policy={metrics['policy_loss']:.4f}"
-            f"  value={metrics['value_loss']:.4f}"
+            f"  loss={metrics['total_loss']:.4f}"
+            f"  val={metrics['val_total_loss']:.4f}"
+            f"  (pol={metrics['policy_loss']:.4f}"
+            f"  val_pol={metrics['val_policy_loss']:.4f})"
             f"  {metrics['epoch_time_s']:.1f}s")
 
 
@@ -94,6 +99,8 @@ def main():
         lr           = float(cfg["lr"]),
         batch_size   = int(cfg["batch_size"]),
         value_weight = float(cfg["value_weight"]),
+        val_split    = float(cfg["val_split"]),
+        patience     = int(cfg["patience"]),
     )
 
     if cfg["resume"]:
@@ -111,6 +118,11 @@ def main():
         if epoch % ckpt_every == 0 or epoch == epochs:
             path = trainer.save()
             print(f"  → checkpoint {path}")
+
+        if trainer.early_stop:
+            print(f"  Early stop: val loss did not improve for "
+                  f"{int(cfg['patience'])} epochs.")
+            break
 
     elapsed = time.time() - t_start
     print(f"\n  Done — {epochs} epochs in {elapsed/60:.1f} min")

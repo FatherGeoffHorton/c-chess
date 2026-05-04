@@ -1,9 +1,121 @@
 ================================================================================
-TRAINING.txt — Current TUI options for each training program
+TRAINING.txt — Training schedule and TUI option reference
 ================================================================================
 Keep this file in sync with the FIELDS / DEFAULTS lists in each script.
 
 Run any script with:  conda run -n AI python python/scripts/<script>.py
+
+================================================================================
+TRAINING SCHEDULE
+================================================================================
+
+Overview
+--------
+Two networks: endgame (<9 pieces) and midgame (≥9 pieces).
+Both start with Stockfish imitation, then fine-tune via self-play.
+
+  Phase 0  Generate imitation data        run_data_gen.py       (once)
+  Phase 1  Train endgame  — imitation     run_training.py       network=endgame
+  Phase 2  Train midgame  — imitation     run_training.py       network=midgame
+  Phase 3  Fine-tune both — self-play     run_selfplay.py       (iterative)
+
+Evaluation (run any time):
+  run_elo_estimate.py   — ELO gauntlet vs Stockfish skill levels
+  run_match.py          — head-to-head match between two agents
+
+
+Phase 0 — Generate imitation data
+----------------------------------
+Run once.  Produces data/imitation/chunk_*.npz used by both networks.
+
+  pgn_path     shuffled.pgn
+  n_positions  500,000           (more = better; one position sampled per game)
+  sf_depth     10
+  n_pv         5
+  temperature  50.0 cp           (controls softness of policy labels)
+  n_workers    0  (auto)
+
+Expected output: ~50 chunk files, ~4 GB.
+Of the 500K positions, roughly 15K will be endgame and ~485K midgame.
+
+
+Phase 1 — Endgame imitation
+-----------------------------
+Train on positions with <9 total pieces.  The dataset is small (~15K after
+filtering) so use a smaller model to limit overfitting.
+
+  network      endgame
+  data_dir     data/imitation
+  n_filters    64              ← smaller than default; reduces overfitting
+  n_blocks     4               ← smaller than default
+  lr           0.001
+  epochs       30              ← set high; early stopping will cut it short
+  val_split    0.1
+  patience     5
+
+Expect early stopping around epoch 10–20.  Colour-swap augmentation is always
+active (doubles effective dataset size to ~30K).
+
+Output: models/checkpoints/endgame_step*.pt
+        models/exported/endgame.onnx  (auto-exported at end)
+
+The endgame network is not re-trained during Phase 2 (it is effectively frozen
+by simply not running run_training.py for it again).
+
+
+Phase 2 — Midgame imitation
+-----------------------------
+Train on positions with ≥9 total pieces (~485K after filtering).
+The larger dataset supports the full model size.
+
+  network      midgame
+  data_dir     data/imitation
+  n_filters    128             ← default
+  n_blocks     6               ← default
+  lr           0.001
+  epochs       20
+  val_split    0.1
+  patience     5
+
+With ~485K positions, overfitting is much less of a concern.  Early stopping
+may or may not trigger; running the full 20 epochs is reasonable.
+
+Output: models/checkpoints/midgame_step*.pt
+        models/exported/midgame.onnx  (auto-exported at end)
+
+
+Phase 3 — Self-play fine-tuning
+---------------------------------
+Plays games using the C++ alpha-beta engine and fine-tunes both networks on
+the resulting positions.  Run after both imitation phases are complete.
+
+  mid_ckpt         models/checkpoints/midgame_step<N>.pt
+  end_ckpt         models/checkpoints/endgame_step<N>.pt
+  ab_depth         4
+  games_per_cycle  20
+  train_steps      100
+  n_cycles         -1  (run until interrupted, or set a fixed count)
+  lr               0.0001     ← lower than imitation for fine-tuning
+
+Monitor the CSV log in logs/ for:
+  - W/D/L ratio: should be close to 50% wins as networks improve
+  - Total loss: should decrease and then plateau
+  - Stop when loss plateaus or after a fixed number of cycles (50–200)
+
+Output: models/checkpoints/selfplay_midgame_step*.pt
+        models/checkpoints/selfplay_endgame_step*.pt
+
+
+Recommended evaluation checkpoints
+-------------------------------------
+After Phase 1:  run_elo_estimate.py to verify endgame network plays sensibly
+After Phase 2:  run_elo_estimate.py to check midgame ELO vs alpha-beta baseline
+After Phase 3:  run_elo_estimate.py with updated model to measure improvement
+
+
+================================================================================
+SCRIPT REFERENCE
+================================================================================
 
 ────────────────────────────────────────────────────────────────────────────────
 python/scripts/run_data_gen.py
@@ -38,22 +150,34 @@ lr              float       0.001               Learning rate
 value_weight    float       1.0                 Value loss weight relative to policy
 epochs          int         20                  Training epochs
 ckpt_every      int         5                   Save checkpoint every N epochs
+val_split       float       0.1                 Fraction of data held out for validation
+patience        int         5                   Early-stop after N non-improving val epochs
 resume          str         (blank)             Path to .pt checkpoint to resume
 device          str         (blank)             cpu | gpu | blank = auto
 
 ────────────────────────────────────────────────────────────────────────────────
 python/scripts/run_selfplay.py
 ────────────────────────────────────────────────────────────────────────────────
-Self-play data generation (future phase — infrastructure wired, play loop TODO).
+Self-play fine-tuning: plays games using the C++ alpha-beta engine, then trains
+both networks on the resulting positions.  Policy target = alpha-beta best move
+(one-hot).  Value target = game outcome.  No MCTS.
 
 Field           Type        Default             Description
 ─────────────── ──────────  ──────────────────  ────────────────────────────────
-mid_ckpt        ckpt_path   (none)              Midgame network checkpoint
-end_ckpt        ckpt_path   (none)              Endgame network checkpoint
-num_games       int         100                 Games to generate
-temperature     float       1.0                 Move sampling temperature
-max_moves       int         500                 Max moves per game before adjudication
-device          opt_str     (auto)              cpu | gpu | blank = auto
+mid_ckpt        opt_path    (blank)             Midgame checkpoint to resume
+end_ckpt        opt_path    (blank)             Endgame checkpoint to resume
+ab_depth        int         4                   Alpha-beta depth for game generation
+games_per_cycle int         20                  Games played before each training update
+train_steps     int         100                 Gradient steps per cycle per network
+n_cycles        int         50                  Total cycles (-1 = run until interrupted)
+max_moves       int         300                 Max moves per game (draw cutoff)
+buffer_size     int         200000              Replay buffer capacity per network
+batch_size      int         256                 Training batch size
+lr              float       0.0001              Learning rate (lower than imitation)
+value_weight    float       1.0                 Value loss weight
+n_workers       int         0                   Parallel game workers (0 = auto)
+ckpt_every      int         5                   Save checkpoints every N cycles
+device          str         (blank)             cpu | gpu | blank = auto
 
 ────────────────────────────────────────────────────────────────────────────────
 python/scripts/run_match.py

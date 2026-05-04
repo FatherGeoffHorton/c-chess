@@ -36,6 +36,7 @@ def export(ckpt_path: str, out_path: str, tag: str = "midgame") -> None:
             "value":    {0: "batch"},
         },
         opset_version=17,
+        dynamo=False,   # force legacy exporter so dynamic_axes is honoured
     )
     print(f"Exported {tag} → {out_path}")
 

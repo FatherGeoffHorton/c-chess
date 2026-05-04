@@ -144,6 +144,39 @@ Notes.txt — Running log of modifications, bug fixes, and experiments
       Live progress bar with [####----] visual, %, pos/s rate, and ETA;
       updates every 0.5 s via \r-overwrite.
 
+2026-05-03  Self-play trainer (run_selfplay.py)
+    - selfplay/worker.py rewritten: uses C++ pos.search(depth) for move selection
+      (alpha-beta, no MCTS), correct 8×8×73 move encoding, initializer-pattern
+      for ProcessPoolExecutor workers.  Policy target = one-hot on best move;
+      value target = game outcome (1/-1/0 from White's POV).
+    - selfplay/rollout.py: fixed import paths; kept for experiments only.
+    - run_selfplay.py: complete self-play loop — parallel game generation,
+      split positions into mid/end ReplayBuffers, train each network for
+      train_steps gradient steps per cycle, save checkpoints every N cycles,
+      CSV log with W/D/L and per-network losses.
+    - trainer.py: added train_from_buffer(buffer, n_steps) for replay-buffer
+      training; val_split=0 skips validation pass cleanly.
+    - dataset.py: fixed piece-count bug (was using 11 planes, missing Black King
+      on plane 11; now uses 12 planes for correct total piece count).
+    - TRAINING.txt updated with run_selfplay.py fields.
+
+2026-05-03  Training improvements: val split, early stopping, colour-swap augmentation
+    - dataset.py: added colour-swap (vertical rank-flip) augmentation.
+      Rank-mirrors all 18 planes, swaps White/Black piece planes (0–5 ↔ 6–11),
+      swaps castling planes (WK↔BK, WQ↔BQ), inverts side-to-move, negates value.
+      Policy remapped via precomputed _FLIP_IDX lookup (involution: O(4672) gather).
+      AugmentedSubset wraps a train-split slice and applies flip randomly at 50%.
+      Effectively doubles dataset diversity; especially valuable for ~15K endgame set.
+    - trainer.py: train/val split (default 10%) computed once at first epoch using
+      seeded RNG for reproducibility.  Train slice uses AugmentedSubset; val slice
+      is unaugmented.  Val loss computed after every epoch and logged to CSV.
+      Early stopping: stops when val loss fails to improve for `patience` epochs.
+    - export_onnx.py: added dynamo=False to force legacy exporter so dynamic_axes
+      is honoured.  Suppresses all four ONNX export warnings.
+    - run_training.py: new fields val_split (0.1) and patience (5); epoch display
+      now shows both train and val loss; early-stop message on break.
+    - TRAINING.txt updated with new fields.
+
 2026-05-03  Build infrastructure
     - CMakeLists.txt created at project root (was CMakeLists.txt.mac; same content,
       works on macOS, Linux, and WSL2 Fedora without modification).

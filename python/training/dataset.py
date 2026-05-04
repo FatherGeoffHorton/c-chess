@@ -1,10 +1,11 @@
 """
 dataset.py — PyTorch datasets for chess training data.
 
-NPZDataset   — loads .npz chunk files written by data_gen.py (imitation).
-ReplayBuffer — in-memory ring buffer for self-play samples.
+NPZDataset      — loads .npz chunk files written by data_gen.py (imitation).
+AugmentedSubset — wraps a slice of NPZDataset with random colour-swap augmentation.
+ReplayBuffer    — in-memory ring buffer for self-play samples.
 
-Both yield (features, policy_target, value_target) tensors.
+Both NPZDataset and AugmentedSubset yield (features, policy_target, value_target).
 policy_target is dense float32[4672] expanded from sparse storage.
 """
 from __future__ import annotations
@@ -21,6 +22,71 @@ from torch.utils.data import Dataset
 from .move_encoding import POLICY_SIZE
 
 
+# ── Colour-swap (vertical rank-flip) augmentation ────────────────────────────
+#
+# A vertical rank-flip + White/Black colour swap is a valid chess augmentation:
+# any position can be viewed from the other side with colours swapped.  It is
+# an involution (applying twice returns the original), so the policy remapping
+# is simply a numpy gather: new_policy = old_policy[_FLIP_IDX].
+#
+# Direction remapping (rank-flip negates the rank component of each direction):
+#   N(0)↔S(4)   NE(1)↔SE(3)   E(2)=E(2)   SW(5)↔NW(7)   W(6)=W(6)
+
+_QUEEN_DIR_FLIP = [4, 3, 2, 1, 0, 7, 6, 5]  # dir_idx → flipped_dir_idx
+
+# Knight offsets (drank, dfile) indexed 0-7 (see move_encoding.py).
+# Flipping rank negates drank; the new offset maps to a different index.
+#   (2,1)↔(-2,1): 0↔3   (1,2)↔(-1,2): 1↔2
+#   (-2,-1)↔(2,-1): 4↔7  (-1,-2)↔(1,-2): 5↔6
+_KNIGHT_FLIP = [3, 2, 1, 0, 7, 6, 5, 4]
+
+
+def _build_flip_table() -> np.ndarray:
+    """
+    Precompute policy_index → flipped_policy_index for the colour-swap.
+    Underpromotion channels are unchanged (only from_sq moves).
+    """
+    table = np.empty(POLICY_SIZE, dtype=np.int16)
+    for idx in range(POLICY_SIZE):
+        from_sq, ch = divmod(idx, 73)
+        rank, file  = divmod(from_sq, 8)
+        new_from_sq = (7 - rank) * 8 + file
+        if ch < 56:                             # queen-like
+            dir_idx, dist_m1 = divmod(ch, 7)
+            new_ch = _QUEEN_DIR_FLIP[dir_idx] * 7 + dist_m1
+        elif ch < 64:                           # knight
+            new_ch = 56 + _KNIGHT_FLIP[ch - 56]
+        else:                                   # underpromotion — from_sq only
+            new_ch = ch
+        table[idx] = new_from_sq * 73 + new_ch
+    return table
+
+
+_FLIP_IDX: np.ndarray = _build_flip_table()    # shape (4672,) int16
+
+
+def _flip_sample(
+    features: np.ndarray,   # float32 (1152,)
+    policy:   np.ndarray,   # float32 (4672,)
+    value:    float,
+) -> tuple[np.ndarray, np.ndarray, float]:
+    """Apply rank-mirror + colour-swap to one sample."""
+    f = features.reshape(18, 8, 8).copy()
+    f = f[:, ::-1, :]                               # rank-mirror all planes
+    f[:6],  f[6:12] = f[6:12].copy(), f[:6].copy() # swap White↔Black pieces
+    f[[12, 14]] = f[[14, 12]].copy()                # swap WK↔BK castling
+    f[[13, 15]] = f[[15, 13]].copy()                # swap WQ↔BQ castling
+    f[16] = 1.0 - f[16]                             # flip side-to-move
+    # plane 17 (EP square) is already rank-mirrored above
+    return (
+        f.reshape(1152).astype(np.float32),
+        policy[_FLIP_IDX],   # involution: gather == scatter for bijections
+        -value,              # negate: White's advantage becomes opponent's
+    )
+
+
+# ── NPZDataset ────────────────────────────────────────────────────────────────
+
 class NPZDataset(Dataset):
     """
     Reads all .npz chunk files in a directory.  Each file stores:
@@ -35,8 +101,6 @@ class NPZDataset(Dataset):
     """
 
     ENDGAME_THRESHOLD = 9   # mirrors Position.is_endgame()
-    BLEND_LO          = 7
-    BLEND_HI          = 11
 
     def __init__(self, data_dir: str | Path, network: str = "midgame"):
         self._network = network
@@ -57,11 +121,11 @@ class NPZDataset(Dataset):
         self._p_idx    = np.concatenate(idx_list,      axis=0)
         self._p_wt     = np.concatenate(wt_list,       axis=0)
 
-        # Filter by midgame / endgame using piece-plane sum (planes 0-11)
-        piece_counts = self._features[:, :11 * 64].reshape(-1, 11, 64).sum(axis=(1, 2)).astype(int)
+        # Filter by midgame / endgame using piece-plane sum (planes 0-11, all 12 planes)
+        piece_counts = self._features[:, :12 * 64].reshape(-1, 12, 64).sum(axis=(1, 2)).astype(int)
         if network == "endgame":
             mask = piece_counts < self.ENDGAME_THRESHOLD
-        else:  # midgame
+        else:
             mask = piece_counts >= self.ENDGAME_THRESHOLD
 
         self._features = self._features[mask]
@@ -86,6 +150,38 @@ class NPZDataset(Dataset):
 
         return features, policy, value
 
+
+# ── AugmentedSubset ───────────────────────────────────────────────────────────
+
+class AugmentedSubset(Dataset):
+    """
+    Wraps a slice of an NPZDataset.  Each call to __getitem__ randomly applies
+    the colour-swap augmentation with probability 0.5, effectively doubling the
+    diversity of the training set without storing extra data.
+    """
+
+    def __init__(self, base: NPZDataset, indices: list[int]):
+        self._base    = base
+        self._indices = indices
+
+    def __len__(self) -> int:
+        return len(self._indices)
+
+    def __getitem__(self, i: int):
+        features, policy, value = self._base[self._indices[i]]
+        if random.random() < 0.5:
+            f_np, p_np, v = _flip_sample(
+                features.numpy(), policy.numpy(), value.item()
+            )
+            return (
+                torch.from_numpy(f_np),
+                torch.from_numpy(p_np),
+                torch.tensor(v, dtype=torch.float32),
+            )
+        return features, policy, value
+
+
+# ── ReplayBuffer ──────────────────────────────────────────────────────────────
 
 class ReplayBuffer(Dataset):
     """In-memory ring buffer used during self-play training."""
