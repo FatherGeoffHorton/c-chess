@@ -30,23 +30,25 @@ from core.utils import CONFIG_DIR, ensure_dirs
 CONFIG_FILE = CONFIG_DIR / "run_elo_estimate.json"
 
 DEFAULTS: dict = {
-    "agent":           "alphabeta",
+    "agent":           "ml",
     "ab_depth":        4,
     "sf_time_ms":      100,
     "games_per_level": 40,
     "sf_elo_levels":   "1320,1400,1500,1600,1800",
-    "confidence":      90,    # % confidence required for early stop (80/90/95/99)
-    "n_workers":       0,     # 0 = auto (cpu_count)
+    "confidence":      90,
+    "n_workers":       0,
+    "ckpt":            "models/checkpoints/value_latest.pt",
 }
 
 FIELDS = [
-    ("agent",           "Agent  (random / alphabeta)",              "str"),
-    ("ab_depth",        "Alpha-beta depth",                         "int"),
-    ("sf_time_ms",      "Stockfish ms per move",                    "int"),
-    ("games_per_level", "Max games per ELO level",                  "int"),
-    ("sf_elo_levels",   "Stockfish ELO levels  (comma-separated)",  "str"),
+    ("agent",           "Agent  (random / alphabeta / ml)",           "str"),
+    ("ab_depth",        "Alpha-beta depth",                           "int"),
+    ("sf_time_ms",      "Stockfish ms per move",                      "int"),
+    ("games_per_level", "Max games per ELO level",                    "int"),
+    ("sf_elo_levels",   "Stockfish ELO levels  (comma-separated)",    "str"),
     ("confidence",      "Confidence % for early stop  (80/90/95/99)", "int"),
-    ("n_workers",       "Parallel workers  (0 = auto)",             "int"),
+    ("n_workers",       "Parallel workers  (0 = auto)",               "int"),
+    ("ckpt",            "ML ValueNet checkpoint  (.pt)",               "opt_path"),
 ]
 
 # ── Statistical helpers ───────────────────────────────────────────────────────
@@ -101,7 +103,8 @@ def _interpolate_elo(levels: list[int], scores: list[float]) -> float | None:
 # ── Worker (runs in a child process) ─────────────────────────────────────────
 
 def _game_worker(project_root: str, agent_kind: str, ab_depth: int,
-                 sf_elo: int, sf_time_ms: int, game_idx: int) -> float:
+                 sf_elo: int, sf_time_ms: int, game_idx: int,
+                 ckpt: str = "") -> float:
     sys.path.insert(0, project_root)
     sys.path.insert(0, str(Path(project_root) / "python"))
 
@@ -109,7 +112,13 @@ def _game_worker(project_root: str, agent_kind: str, ab_depth: int,
     from players import AlphaBetaPlayer, RandomPlayer, StockfishPlayer
     from scripts.run_match import play_game
 
-    agent = RandomPlayer() if agent_kind == "random" else AlphaBetaPlayer(depth=ab_depth)
+    if agent_kind == "random":
+        agent = RandomPlayer()
+    elif agent_kind == "ml":
+        from players.ml_search_player import MLSearchPlayer
+        agent = MLSearchPlayer(ckpt, depth=ab_depth)
+    else:
+        agent = AlphaBetaPlayer(depth=ab_depth)
     sf    = StockfishPlayer(elo=sf_elo, time_ms=sf_time_ms)
     try:
         white, black = (agent, sf) if game_idx % 2 == 0 else (sf, agent)
@@ -164,7 +173,8 @@ def _run_level(sf_elo: int, n: int, workers: int,
     z    = _z_for(int(cfg["confidence"]))
     root = str(_PROJECT_ROOT)
     worker_args = [
-        (root, cfg["agent"], cfg["ab_depth"], sf_elo, cfg["sf_time_ms"], g)
+        (root, cfg["agent"], cfg["ab_depth"], sf_elo, cfg["sf_time_ms"], g,
+         cfg.get("ckpt", ""))
         for g in range(n)
     ]
 

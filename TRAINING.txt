@@ -1,44 +1,140 @@
 ================================================================================
-TRAINING.txt — Current TUI options for each training program
+TRAINING.txt — Training schedule and TUI option reference
 ================================================================================
-Keep this file in sync with the FIELDS lists in each script.
+Keep this file in sync with the FIELDS / DEFAULTS lists in each script.
 
---------------------------------------------------------------------------------
-python/scripts/run_training.py
---------------------------------------------------------------------------------
-Field               Type        Default         Description
-─────────────────── ──────────  ──────────────  ──────────────────────────────
-network             str         midgame         "midgame" or "endgame"
-phase               str         imitation       "imitation" (Stockfish) or "selfplay"
-pgn_path            opt_path    shuffled.pgn    Source PGN for imitation phase
-stockfish_depth     int         8               Stockfish analysis depth
-batch_size          int         256             Training batch size
-lr                  float       0.001           Learning rate
-n_filters           int         128             Conv filters per residual block
-n_blocks            int         6               Number of residual blocks
-max_iters           int         -1              Training iterations (-1 = endless)
-checkpoint_freq     int         100             Save checkpoint every N iterations
-resume              ckpt_path   (none)          Resume from checkpoint file
-device              opt_str     (auto)          cpu | gpu | (blank = auto)
+Run any script with:  conda run -n AI python python/scripts/<script>.py
 
---------------------------------------------------------------------------------
-python/scripts/run_selfplay.py
---------------------------------------------------------------------------------
-Field               Type        Default         Description
-─────────────────── ──────────  ──────────────  ──────────────────────────────
-mid_ckpt            ckpt_path   (none)          Midgame network checkpoint
-end_ckpt            ckpt_path   (none)          Endgame network checkpoint
-num_games           int         100             Games to generate
-temperature         float       1.0             Move sampling temperature
-max_moves           int         500             Max moves per game before adjudication
-device              opt_str     (auto)          cpu | gpu | (blank = auto)
+================================================================================
+TRAINING SCHEDULE
+================================================================================
 
---------------------------------------------------------------------------------
+Architecture
+------------
+Single ValueNet (3-layer MLP, 871 inputs → 512 → 256 → 128 → 1).
+Replaces the C++ heuristic as the alpha-beta leaf evaluator.
+No policy head; no ONNX; checkpoints are plain .pt files.
+
+Feature vector (871 floats):
+  [0:768]    12 piece-type bitboards (White/Black × P N B R Q K, flat 64 each)
+  [768:772]  Castling flags WK WQ BK BQ (scalar per plane)
+  [772]      Side to move  (1.0=White, 0.0=Black)
+  [773:837]  En-passant square  (one-hot, 64 floats)
+  [837:863]  Material thermometer  (26 bits, step=3 points, range [−36, +39])
+  [863:871]  Piece-count thermometer  (8 bits, step=4 pieces, thresholds 4..32)
+
+Training
+--------
+  Phase 1  Train ValueNet vs Stockfish      run_sf_training.py   (iterative)
+  Phase 2  Raise sf_elo as network improves run_sf_training.py   (repeat)
+
+Evaluation (run any time):
+  run_elo_estimate.py  — ELO gauntlet vs Stockfish skill levels
+  run_match.py         — head-to-head match between two agents
+
+
+Phase 1 — Train from scratch vs Stockfish at a low ELO
+-------------------------------------------------------
+Start easy so the network can learn something before facing a stronger opponent.
+
+  ckpt             (blank — start from scratch)
+  ab_depth         3         ← depth 3 is fast enough for many parallel workers
+  sf_elo           1320      ← weakest non-trivial level; raise as loss plateaus
+  sf_time_ms       100
+  games_per_cycle  20
+  train_steps      200
+  n_cycles         -1        ← run until loss plateaus, then stop or raise sf_elo
+  max_moves        200
+  batch_size       256
+  lr               0.0001
+  n_workers        0         ← auto
+
+Monitor logs/<timestamp>.csv for:
+  - loss: should fall from ~0.33 (random) toward 0.10–0.15
+  - W/D/L ratio: winning more as training progresses is a good sign
+  Stop and raise sf_elo when loss plateaus for ~20 cycles.
+
+Output: models/checkpoints/value_cycle<N>.pt
+        models/checkpoints/value_latest.pt  (updated each checkpoint)
+
+
+Phase 2 — Curriculum: raise Stockfish ELO
+------------------------------------------
+Resume from the latest checkpoint and increase sf_elo in steps.
+
+  ckpt     models/checkpoints/value_latest.pt
+  sf_elo   1500  (then 1800, then 2000, …)
+
+Repeat until loss stops improving or the network plays acceptably.
+
+
+================================================================================
+SCRIPT REFERENCE
+================================================================================
+
+────────────────────────────────────────────────────────────────────────────────
+python/scripts/run_sf_training.py
+────────────────────────────────────────────────────────────────────────────────
+Train ValueNet by playing the ML network (alpha-beta + value head) against
+Stockfish.  Every position from both sides of every game is a training sample;
+label = game outcome from White's POV (+1/−1/0).
+
+Field            Type       Default                              Description
+──────────────── ────────── ──────────────────────────────────── ────────────────
+ckpt             opt_path   models/checkpoints/value_latest.pt  Checkpoint to resume (blank = new)
+ab_depth         int        3                                    ML alpha-beta depth
+sf_elo           int        1320                                 Stockfish ELO (0 = unlimited)
+sf_time_ms       int        100                                  Stockfish ms per move
+games_per_cycle  int        20                                   Games played before each training update
+train_steps      int        200                                  Gradient steps per cycle
+n_cycles         int        -1                                   Total cycles (−1 = run until stopped)
+max_moves        int        200                                  Max plies per game (draw cutoff)
+batch_size       int        256                                  Training batch size
+lr               float      0.0001                               Learning rate
+n_workers        int        0                                    Parallel game workers (0 = auto)
+ckpt_every       int        5                                    Save checkpoint every N cycles
+device           str        (blank)                              cpu / gpu / blank = auto
+
+────────────────────────────────────────────────────────────────────────────────
+python/scripts/run_match.py
+────────────────────────────────────────────────────────────────────────────────
+Run a match between two agents and record results to PGN + CSV.
+
+Field       Type       Default            Description
+─────────── ────────── ────────────────── ────────────────────────────────────
+player_a    str        ml                 random | alphabeta | stockfish | ml
+player_b    str        stockfish          random | alphabeta | stockfish | ml
+n_games     int        10                 Number of games
+ab_depth    int        4                  Alpha-beta search depth (all ab/ml players)
+sf_elo      int        1500               Stockfish ELO limit (0 = unlimited)
+sf_time_ms  int        100                Stockfish ms per move
+ckpt        opt_path   (blank)            ML ValueNet checkpoint (.pt)
+pgn_out     str        logs/match.pgn     PGN output path
+
+────────────────────────────────────────────────────────────────────────────────
+python/scripts/run_elo_estimate.py
+────────────────────────────────────────────────────────────────────────────────
+Estimate agent ELO by playing gauntlets against Stockfish at fixed skill levels.
+
+Field            Type       Default                              Description
+──────────────── ────────── ──────────────────────────────────── ────────────────
+agent            str        alphabeta                            random | alphabeta | ml
+ab_depth         int        4                                    Alpha-beta search depth
+sf_time_ms       int        100                                  Stockfish ms per move
+games_per_level  int        40                                   Max games per ELO level
+sf_elo_levels    str        1320,1400,1500,1600,1800             Stockfish ELO levels to test
+confidence       int        90                                   % confidence for early stop
+n_workers        int        0                                    Parallel workers (0 = auto)
+ckpt             opt_path   (blank)                              ML ValueNet checkpoint (.pt)
+
+────────────────────────────────────────────────────────────────────────────────
 python/scripts/benchmark_engine.py
---------------------------------------------------------------------------------
-Field               Type        Default         Description
-─────────────────── ──────────  ──────────────  ──────────────────────────────
-positions           int         100000          Target position count
-depth               int         4               Random playout depth
+────────────────────────────────────────────────────────────────────────────────
+Measure C++ engine move-generation speed (positions/sec).
+
+Field      Type   Default   Description
+────────── ────── ───────── ──────────────────────────
+positions  int    100000    Target position count
+depth      int    4         Random playout depth
 
 ================================================================================

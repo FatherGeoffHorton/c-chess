@@ -17,6 +17,11 @@ __pycache__/
 *.pt
 *.pth
 
+# Training data and scratch files
+data/
+error.txt
+DoThis.txt
+
 # Model outputs
 models/
 

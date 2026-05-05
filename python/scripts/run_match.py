@@ -27,23 +27,25 @@ from core.utils import LOG_DIR, CONFIG_DIR, ensure_dirs
 CONFIG_FILE = CONFIG_DIR / "run_match.json"
 
 DEFAULTS: dict = {
-    "player_a":   "alphabeta",
+    "player_a":   "ml",
     "player_b":   "stockfish",
     "n_games":    10,
     "ab_depth":   4,
     "sf_elo":     1500,
     "sf_time_ms": 100,
+    "ckpt":       "models/checkpoints/value_latest.pt",
     "pgn_out":    "logs/match.pgn",
 }
 
 FIELDS = [
-    ("player_a",   "Player A  (random / alphabeta / stockfish)", "str"),
-    ("player_b",   "Player B  (random / alphabeta / stockfish)", "str"),
-    ("n_games",    "Number of games",                            "int"),
-    ("ab_depth",   "Alpha-beta depth",                          "int"),
-    ("sf_elo",     "Stockfish ELO  (0 = unlimited)",             "int"),
-    ("sf_time_ms", "Stockfish ms per move",                     "int"),
-    ("pgn_out",    "PGN output path",                           "str"),
+    ("player_a",   "Player A  (random / alphabeta / stockfish / ml)", "str"),
+    ("player_b",   "Player B  (random / alphabeta / stockfish / ml)", "str"),
+    ("n_games",    "Number of games",                                  "int"),
+    ("ab_depth",   "Alpha-beta depth  (also used for ml)",             "int"),
+    ("sf_elo",     "Stockfish ELO  (0 = unlimited)",                   "int"),
+    ("sf_time_ms", "Stockfish ms per move",                            "int"),
+    ("ckpt",       "ML ValueNet checkpoint  (.pt)",                    "opt_path"),
+    ("pgn_out",    "PGN output path",                                  "str"),
 ]
 
 # ── Player factory ────────────────────────────────────────────────────────────
@@ -58,7 +60,10 @@ def make_player(kind: str, cfg: dict):
         return AlphaBetaPlayer(depth=cfg["ab_depth"])
     if kind == "stockfish":
         return StockfishPlayer(elo=cfg["sf_elo"], time_ms=cfg["sf_time_ms"])
-    raise ValueError(f"Unknown player kind: {kind!r}  (use: random / alphabeta / stockfish)")
+    if kind == "ml":
+        from players.ml_search_player import MLSearchPlayer
+        return MLSearchPlayer(cfg["ckpt"], depth=cfg["ab_depth"])
+    raise ValueError(f"Unknown player kind: {kind!r}  (use: random / alphabeta / stockfish / ml)")
 
 # ── Game runner ───────────────────────────────────────────────────────────────
 
