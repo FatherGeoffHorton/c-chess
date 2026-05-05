@@ -37,8 +37,8 @@ from core.utils      import CONFIG_DIR, LOG_DIR, ensure_dirs
 CONFIG_FILE = CONFIG_DIR / "run_sf_training.json"
 
 DEFAULTS: dict = {
-    "mid_ckpt":        "",
-    "end_ckpt":        "",
+    "mid_ckpt":        "models/checkpoints/midgame_latest.pt",
+    "end_ckpt":        "models/checkpoints/endgame_latest.pt",
     "ab_depth":        3,
     "sf_elo":          1500,
     "sf_time_ms":      100,
@@ -208,10 +208,12 @@ def run_sf_training(cfg: dict) -> None:
                 "mid_loss", "end_loss", "elapsed_s"]
 
     def save_ckpt(model, base_ckpt_data, name: str, cycle: int):
+        import shutil
         path = ckpt_dir / f"sftrain_{name}_cycle{cycle:04d}.pt"
         data = dict(base_ckpt_data)
         data["model"] = model.state_dict()
         torch.save(data, path)
+        shutil.copy2(path, ckpt_dir / f"sftrain_{name}_latest.pt")
         return str(path)
 
     n_cycles   = int(cfg["n_cycles"])

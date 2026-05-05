@@ -34,8 +34,8 @@ from core.utils      import CONFIG_DIR, LOG_DIR, CKPT_DIR, ensure_dirs, resolve_
 CONFIG_FILE = CONFIG_DIR / "run_selfplay.json"
 
 DEFAULTS: dict = {
-    "mid_ckpt":        "",      # path to midgame .pt checkpoint
-    "end_ckpt":        "",      # path to endgame .pt checkpoint
+    "mid_ckpt":        "models/checkpoints/midgame_latest.pt",
+    "end_ckpt":        "models/checkpoints/endgame_latest.pt",
     "ab_depth":        4,       # alpha-beta search depth for game generation
     "games_per_cycle": 20,      # games played before each training update
     "train_steps":     100,     # gradient steps per cycle per network

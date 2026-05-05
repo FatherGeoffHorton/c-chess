@@ -208,13 +208,16 @@ class Trainer:
             path = CKPT_DIR / f"{self.network_tag}_step{self.step}.pt"
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
-        torch.save({
+        data = {
             "step":      self.step,
             "n_filters": self.model.n_filters,
             "n_blocks":  self.model.n_blocks,
             "model":     self.model.state_dict(),
             "optimizer": self.optimizer.state_dict(),
-        }, path)
+        }
+        torch.save(data, path)
+        import shutil
+        shutil.copy2(path, path.parent / f"{self.network_tag}_latest.pt")
         return path
 
     def load(self, path: str | Path):
