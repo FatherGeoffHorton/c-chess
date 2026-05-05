@@ -135,4 +135,18 @@ Notes.txt — Running log of modifications, bug fixes, and experiments
       Aspiration window widens to ±150cp when ML eval is active.
     - All cross-platform players load .pt files directly; no onnxruntime dependency.
 
+2026-05-05  Opening book support
+    - Disservin's Zobrist hash uses the standard Polyglot random table and
+      matches Polyglot EP handling (only hashes EP file when a capturing pawn
+      exists), so board.hash() is directly usable for book lookups.
+    - Added Position.hash() binding (exposes board.hash() → uint64).
+    - python/core/opening_book.py: OpeningBook reads a Polyglot .bin file,
+      binary-searches by key, and picks a move with weighted-random selection.
+      Decodes Polyglot castling (e1h1→e1g1, etc.) to standard UCI.
+    - python/players/book_player.py: BookPlayer wraps any Player; uses the book
+      for up to max_ply half-moves then delegates to the inner player.
+    - book + book_max_ply fields added to run_sf_training.py, run_match.py,
+      run_elo_estimate.py.  Stockfish players are not wrapped (Stockfish has its
+      own book logic).  Blank book field disables the feature.
+
 ================================================================================

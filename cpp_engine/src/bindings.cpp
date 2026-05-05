@@ -25,6 +25,8 @@ PYBIND11_MODULE(chess_engine, m) {
              "Returns flat float32 list of length 1152 (18×8×8)")
         .def("is_endgame",  &Position::is_endgame,
              "True when fewer than 9 total pieces remain")
+        .def("hash", [](const Position& p) -> uint64_t { return p.board().hash(); },
+             "Polyglot-compatible Zobrist hash of the current position")
         .def("evaluate", [](const Position& p) { return evaluate(p.board()); },
              "Static evaluation in centipawns (positive = White advantage)")
         .def("search",

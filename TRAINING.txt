@@ -94,6 +94,8 @@ lr               float      0.0001                               Learning rate
 n_workers        int        0                                    Parallel game workers (0 = auto)
 ckpt_every       int        5                                    Save checkpoint every N cycles
 device           str        (blank)                              cpu / gpu / blank = auto
+book             opt_path   gm2001.bin                           Polyglot opening book (blank = none)
+book_max_ply     int        20                                   Max half-moves to use book
 
 ────────────────────────────────────────────────────────────────────────────────
 python/scripts/run_match.py
@@ -126,6 +128,8 @@ sf_elo_levels    str        1320,1400,1500,1600,1800             Stockfish ELO l
 confidence       int        90                                   % confidence for early stop
 n_workers        int        0                                    Parallel workers (0 = auto)
 ckpt             opt_path   (blank)                              ML ValueNet checkpoint (.pt)
+book             opt_path   gm2001.bin                           Polyglot opening book (blank = none)
+book_max_ply     int        20                                   Max half-moves to use book
 
 ────────────────────────────────────────────────────────────────────────────────
 python/scripts/benchmark_engine.py

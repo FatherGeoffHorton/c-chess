@@ -38,6 +38,8 @@ DEFAULTS: dict = {
     "confidence":      90,
     "n_workers":       0,
     "ckpt":            "models/checkpoints/value_latest.pt",
+    "book":            "gm2001.bin",
+    "book_max_ply":    20,
 }
 
 FIELDS = [
@@ -49,6 +51,8 @@ FIELDS = [
     ("confidence",      "Confidence % for early stop  (80/90/95/99)", "int"),
     ("n_workers",       "Parallel workers  (0 = auto)",               "int"),
     ("ckpt",            "ML ValueNet checkpoint  (.pt)",               "opt_path"),
+    ("book",            "Opening book  (.bin, blank = none)",          "opt_path"),
+    ("book_max_ply",    "Max plies to use book",                       "int"),
 ]
 
 # ── Statistical helpers ───────────────────────────────────────────────────────
@@ -104,7 +108,7 @@ def _interpolate_elo(levels: list[int], scores: list[float]) -> float | None:
 
 def _game_worker(project_root: str, agent_kind: str, ab_depth: int,
                  sf_elo: int, sf_time_ms: int, game_idx: int,
-                 ckpt: str = "") -> float:
+                 ckpt: str = "", book: str = "", book_max_ply: int = 20) -> float:
     sys.path.insert(0, project_root)
     sys.path.insert(0, str(Path(project_root) / "python"))
 
@@ -119,6 +123,10 @@ def _game_worker(project_root: str, agent_kind: str, ab_depth: int,
         agent = MLSearchPlayer(ckpt, depth=ab_depth)
     else:
         agent = AlphaBetaPlayer(depth=ab_depth)
+
+    if book:
+        from players.book_player import BookPlayer
+        agent = BookPlayer(agent, book, max_ply=book_max_ply)
     sf    = StockfishPlayer(elo=sf_elo, time_ms=sf_time_ms)
     try:
         white, black = (agent, sf) if game_idx % 2 == 0 else (sf, agent)
@@ -174,7 +182,7 @@ def _run_level(sf_elo: int, n: int, workers: int,
     root = str(_PROJECT_ROOT)
     worker_args = [
         (root, cfg["agent"], cfg["ab_depth"], sf_elo, cfg["sf_time_ms"], g,
-         cfg.get("ckpt", ""))
+         cfg.get("ckpt", ""), cfg.get("book", ""), int(cfg.get("book_max_ply", 20)))
         for g in range(n)
     ]
 

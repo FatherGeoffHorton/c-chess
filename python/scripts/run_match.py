@@ -33,19 +33,23 @@ DEFAULTS: dict = {
     "ab_depth":   4,
     "sf_elo":     1500,
     "sf_time_ms": 100,
-    "ckpt":       "models/checkpoints/value_latest.pt",
-    "pgn_out":    "logs/match.pgn",
+    "ckpt":          "models/checkpoints/value_latest.pt",
+    "book":          "gm2001.bin",
+    "book_max_ply":  20,
+    "pgn_out":       "logs/match.pgn",
 }
 
 FIELDS = [
-    ("player_a",   "Player A  (random / alphabeta / stockfish / ml)", "str"),
-    ("player_b",   "Player B  (random / alphabeta / stockfish / ml)", "str"),
-    ("n_games",    "Number of games",                                  "int"),
-    ("ab_depth",   "Alpha-beta depth  (also used for ml)",             "int"),
-    ("sf_elo",     "Stockfish ELO  (0 = unlimited)",                   "int"),
-    ("sf_time_ms", "Stockfish ms per move",                            "int"),
-    ("ckpt",       "ML ValueNet checkpoint  (.pt)",                    "opt_path"),
-    ("pgn_out",    "PGN output path",                                  "str"),
+    ("player_a",      "Player A  (random / alphabeta / stockfish / ml)", "str"),
+    ("player_b",      "Player B  (random / alphabeta / stockfish / ml)", "str"),
+    ("n_games",       "Number of games",                                  "int"),
+    ("ab_depth",      "Alpha-beta depth  (also used for ml)",             "int"),
+    ("sf_elo",        "Stockfish ELO  (0 = unlimited)",                   "int"),
+    ("sf_time_ms",    "Stockfish ms per move",                            "int"),
+    ("ckpt",          "ML ValueNet checkpoint  (.pt)",                    "opt_path"),
+    ("book",          "Opening book  (.bin, blank = none)",               "opt_path"),
+    ("book_max_ply",  "Max plies to use book",                            "int"),
+    ("pgn_out",       "PGN output path",                                  "str"),
 ]
 
 # ── Player factory ────────────────────────────────────────────────────────────
@@ -55,15 +59,21 @@ def make_player(kind: str, cfg: dict):
 
     kind = kind.strip().lower()
     if kind == "random":
-        return RandomPlayer()
-    if kind == "alphabeta":
-        return AlphaBetaPlayer(depth=cfg["ab_depth"])
-    if kind == "stockfish":
+        p = RandomPlayer()
+    elif kind == "alphabeta":
+        p = AlphaBetaPlayer(depth=cfg["ab_depth"])
+    elif kind == "stockfish":
         return StockfishPlayer(elo=cfg["sf_elo"], time_ms=cfg["sf_time_ms"])
-    if kind == "ml":
+    elif kind == "ml":
         from players.ml_search_player import MLSearchPlayer
-        return MLSearchPlayer(cfg["ckpt"], depth=cfg["ab_depth"])
-    raise ValueError(f"Unknown player kind: {kind!r}  (use: random / alphabeta / stockfish / ml)")
+        p = MLSearchPlayer(cfg["ckpt"], depth=cfg["ab_depth"])
+    else:
+        raise ValueError(f"Unknown player kind: {kind!r}  (use: random / alphabeta / stockfish / ml)")
+
+    if cfg.get("book"):
+        from players.book_player import BookPlayer
+        p = BookPlayer(p, cfg["book"], max_ply=int(cfg.get("book_max_ply", 20)))
+    return p
 
 # ── Game runner ───────────────────────────────────────────────────────────────
 

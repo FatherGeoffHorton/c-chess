@@ -46,6 +46,8 @@ DEFAULTS: dict = {
     "n_workers":       0,
     "ckpt_every":      5,
     "device":          "",
+    "book":            "gm2001.bin",
+    "book_max_ply":    20,
 }
 
 FIELDS = [
@@ -62,6 +64,8 @@ FIELDS = [
     ("n_workers",       "Parallel game workers  (0 = auto)",          "int"),
     ("ckpt_every",      "Save checkpoint every N cycles",             "int"),
     ("device",          "Device  (cpu / gpu / blank = auto)",         "str"),
+    ("book",            "Opening book  (.bin, blank = none)",         "opt_path"),
+    ("book_max_ply",    "Max plies to use book",                      "int"),
 ]
 
 # ── Worker ────────────────────────────────────────────────────────────────────
@@ -71,13 +75,18 @@ _worker_sf    = None
 
 
 def _init_worker(project_root: str, ckpt_path: str, ab_depth: int,
-                 sf_elo: int, sf_time_ms: int) -> None:
+                 sf_elo: int, sf_time_ms: int,
+                 book_path: str, book_max_ply: int) -> None:
     global _worker_agent, _worker_sf
     sys.path.insert(0, project_root)
     sys.path.insert(0, str(Path(project_root) / "python"))
     from players.ml_search_player import MLSearchPlayer
     from players.stockfish_player import StockfishPlayer
-    _worker_agent = MLSearchPlayer(ckpt_path, depth=ab_depth, device="cpu")
+    agent = MLSearchPlayer(ckpt_path, depth=ab_depth, device="cpu")
+    if book_path:
+        from players.book_player import BookPlayer
+        agent = BookPlayer(agent, book_path, max_ply=book_max_ply)
+    _worker_agent = agent
     _worker_sf    = StockfishPlayer(elo=sf_elo, time_ms=sf_time_ms)
 
 
@@ -187,7 +196,8 @@ def main():
             n_games = int(cfg["games_per_cycle"])
             init_args = (str(_PROJECT_ROOT), tmp_ckpt,
                          int(cfg["ab_depth"]), int(cfg["sf_elo"]),
-                         int(cfg["sf_time_ms"]))
+                         int(cfg["sf_time_ms"]),
+                         cfg.get("book", ""), int(cfg.get("book_max_ply", 20)))
 
             samples: list[tuple] = []
             wins = draws = losses = 0
