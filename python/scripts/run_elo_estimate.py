@@ -39,12 +39,11 @@ DEFAULTS: dict = {
     "n_workers":       0,     # 0 = auto (cpu_count)
     "mid_onnx":        "models/exported/midgame.onnx",
     "end_onnx":        "models/exported/endgame.onnx",
-    "ml_temp":         0.0,
 }
 
 FIELDS = [
     ("agent",           "Agent  (random / alphabeta / ml)",         "str"),
-    ("ab_depth",        "Alpha-beta depth",                         "int"),
+    ("ab_depth",        "Alpha-beta depth  (also used for ml)",     "int"),
     ("sf_time_ms",      "Stockfish ms per move",                    "int"),
     ("games_per_level", "Max games per ELO level",                  "int"),
     ("sf_elo_levels",   "Stockfish ELO levels  (comma-separated)",  "str"),
@@ -52,7 +51,6 @@ FIELDS = [
     ("n_workers",       "Parallel workers  (0 = auto)",             "int"),
     ("mid_onnx",        "ML midgame ONNX model",                    "opt_path"),
     ("end_onnx",        "ML endgame ONNX model  (opt)",             "opt_path"),
-    ("ml_temp",         "ML temperature  (0 = greedy)",             "float"),
 ]
 
 # ── Statistical helpers ───────────────────────────────────────────────────────
@@ -108,8 +106,7 @@ def _interpolate_elo(levels: list[int], scores: list[float]) -> float | None:
 
 def _game_worker(project_root: str, agent_kind: str, ab_depth: int,
                  sf_elo: int, sf_time_ms: int, game_idx: int,
-                 mid_onnx: str = "", end_onnx: str = "",
-                 ml_temp: float = 0.0) -> float:
+                 mid_onnx: str = "", end_onnx: str = "") -> float:
     sys.path.insert(0, project_root)
     sys.path.insert(0, str(Path(project_root) / "python"))
 
@@ -120,7 +117,8 @@ def _game_worker(project_root: str, agent_kind: str, ab_depth: int,
     if agent_kind == "random":
         agent = RandomPlayer()
     elif agent_kind == "ml":
-        agent = MLPlayer(mid_onnx, end_onnx or None, ml_temp)
+        from players import MLSearchPlayer
+        agent = MLSearchPlayer(mid_onnx, end_onnx or None, depth=ab_depth)
     else:
         agent = AlphaBetaPlayer(depth=ab_depth)
 
@@ -180,7 +178,7 @@ def _run_level(sf_elo: int, n: int, workers: int,
     root = str(_PROJECT_ROOT)
     worker_args = [
         (root, cfg["agent"], cfg["ab_depth"], sf_elo, cfg["sf_time_ms"], g,
-         cfg.get("mid_onnx", ""), cfg.get("end_onnx", ""), float(cfg.get("ml_temp", 0.0)))
+         cfg.get("mid_onnx", ""), cfg.get("end_onnx", ""))
         for g in range(n)
     ]
 

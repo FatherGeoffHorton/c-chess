@@ -25,7 +25,7 @@ _BLEND_HI = 11
 
 def _piece_count(tensor: list[float]) -> int:
     """Count total pieces from a flat 1152-element feature tensor (planes 0-11)."""
-    return int(sum(1 for v in tensor[:11 * 64] if v > 0.5))
+    return int(sum(1 for v in tensor[:12 * 64] if v > 0.5))
 
 
 class MLPlayer(Player):

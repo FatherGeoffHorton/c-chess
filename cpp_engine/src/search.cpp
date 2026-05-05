@@ -1,8 +1,23 @@
 #include "engine/search.hpp"
 #include "engine/eval.hpp"
+#include "engine/features.hpp"
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstring>
+#include <functional>
+#include <vector>
+
+// ── Optional ML leaf evaluator ────────────────────────────────────────────────
+
+static std::function<float(const std::vector<float>&)> g_leaf_eval;
+
+void set_leaf_eval(std::function<float(const std::vector<float>&)> fn) {
+    g_leaf_eval = std::move(fn);
+}
+void clear_leaf_eval() {
+    g_leaf_eval = {};
+}
 
 static constexpr int INF        = 2'000'000;
 static constexpr int MATE_SCORE = 1'000'000;
@@ -63,6 +78,13 @@ static int mvv_lva(const chess::Move& m, const chess::Board& board) {
 }
 
 static int stm_eval(const chess::Board& board) {
+    if (g_leaf_eval) {
+        std::vector<float> tensor = board_to_tensor(board);
+        float raw = g_leaf_eval(tensor);            // White's POV, [-1, 1]
+        float stm_raw = (board.sideToMove() == chess::Color::WHITE) ? raw : -raw;
+        stm_raw = std::max(-0.9999f, std::min(0.9999f, stm_raw));
+        return static_cast<int>(std::atanh(stm_raw) * 600.0f);  // invert tanh(cp/600)
+    }
     int v = evaluate(board);
     return (board.sideToMove() == chess::Color::WHITE) ? v : -v;
 }

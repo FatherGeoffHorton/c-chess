@@ -202,12 +202,24 @@ Notes.txt — Running log of modifications, bug fixes, and experiments
     - BUILDING.txt: step-by-step build instructions for macOS, Fedora/WSL2, and
       Windows cross-compilation from Fedora.
 
-2026-05-03  Wire MLPlayer into run_match.py and run_elo_estimate.py
-    - run_match.py: added mid_onnx, end_onnx, ml_temp fields; make_player() now
-      handles kind="ml" by constructing MLPlayer.  player_a defaults to "ml".
-    - run_elo_estimate.py: added agent="ml" support; same three ML fields added to
-      DEFAULTS/FIELDS; _game_worker() accepts and forwards them; agent.close() called
-      in finally block.  _run_level() passes ML args through worker_args tuple.
-    - TRAINING.txt: run_match.py and run_elo_estimate.py sections updated with new fields.
+2026-05-04  Wire ML value head into alpha-beta search
+    - search.hpp/search.cpp: added set_leaf_eval() / clear_leaf_eval().  stm_eval()
+      calls the registered Python callable (receives 1152-float tensor, returns
+      float in [-1,1] from White's POV).  Converts via atanh(v)*600 to centipawns
+      so the existing search constants (aspiration, NMP, TT) are unchanged.
+    - bindings.cpp: added #include <pybind11/functional.h>; two new module-level
+      bindings set_leaf_eval / clear_leaf_eval.
+    - engine/__init__.py: re-exports both functions.
+    - players/ml_search_player.py: new MLSearchPlayer — registers _eval() as the
+      leaf callback before pos.search(), clears it in finally.  Blends mid/end
+      value heads over 7–11 piece range same as MLPlayer.
+    - players/ml_player.py: fixed _piece_count bug (was [:11*64], now [:12*64]).
+    - run_match.py / run_elo_estimate.py: "ml" agent now uses MLSearchPlayer
+      (value head + alpha-beta) instead of MLPlayer (pure policy).  Removed
+      ml_temp field from both scripts since temperature is irrelevant for search.
+    - Design note: policy head not used during play; value head is the leaf
+      evaluator.  Policy head remains as an auxiliary imitation-learning loss.
+    - Smoke test: constant-zero evaluator produces move=a2a3, score=0, 1387 nodes
+      at depth 4; heuristic restored correctly by clear_leaf_eval().
 
 ================================================================================

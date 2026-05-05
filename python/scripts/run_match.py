@@ -35,7 +35,6 @@ DEFAULTS: dict = {
     "sf_time_ms": 100,
     "mid_onnx":   "models/exported/midgame.onnx",
     "end_onnx":   "models/exported/endgame.onnx",
-    "ml_temp":    0.0,
     "pgn_out":    "logs/match.pgn",
 }
 
@@ -43,19 +42,18 @@ FIELDS = [
     ("player_a",   "Player A  (random / alphabeta / stockfish / ml)", "str"),
     ("player_b",   "Player B  (random / alphabeta / stockfish / ml)", "str"),
     ("n_games",    "Number of games",                                  "int"),
-    ("ab_depth",   "Alpha-beta depth",                                 "int"),
+    ("ab_depth",   "Alpha-beta depth  (also used for ml)",             "int"),
     ("sf_elo",     "Stockfish ELO  (0 = unlimited)",                   "int"),
     ("sf_time_ms", "Stockfish ms per move",                            "int"),
     ("mid_onnx",   "ML midgame ONNX model",                            "opt_path"),
     ("end_onnx",   "ML endgame ONNX model  (opt)",                     "opt_path"),
-    ("ml_temp",    "ML temperature  (0 = greedy)",                     "float"),
     ("pgn_out",    "PGN output path",                                  "str"),
 ]
 
 # ── Player factory ────────────────────────────────────────────────────────────
 
 def make_player(kind: str, cfg: dict):
-    from players import AlphaBetaPlayer, MLPlayer, RandomPlayer, StockfishPlayer
+    from players import AlphaBetaPlayer, MLSearchPlayer, RandomPlayer, StockfishPlayer
 
     kind = kind.strip().lower()
     if kind == "random":
@@ -66,7 +64,7 @@ def make_player(kind: str, cfg: dict):
         return StockfishPlayer(elo=cfg["sf_elo"], time_ms=cfg["sf_time_ms"])
     if kind == "ml":
         end_onnx = cfg.get("end_onnx") or None
-        return MLPlayer(cfg["mid_onnx"], end_onnx, float(cfg["ml_temp"]))
+        return MLSearchPlayer(cfg["mid_onnx"], end_onnx, depth=cfg["ab_depth"])
     raise ValueError(f"Unknown player kind: {kind!r}  (use: random / alphabeta / stockfish / ml)")
 
 # ── Game runner ───────────────────────────────────────────────────────────────

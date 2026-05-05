@@ -1,4 +1,5 @@
 #include <pybind11/pybind11.h>
+#include <pybind11/functional.h>
 #include <pybind11/stl.h>
 #include "engine/position.hpp"
 #include "engine/eval.hpp"
@@ -44,4 +45,19 @@ PYBIND11_MODULE(chess_engine, m) {
              },
              py::arg("uci"),
              "Convert a UCI move string to SAN notation (call before making the move).");
+
+    // ── ML leaf evaluator hook ─────────────────────────────────────────────────
+    m.def("set_leaf_eval",
+          [](py::function fn) {
+              set_leaf_eval([fn](const std::vector<float>& t) -> float {
+                  return fn(t).cast<float>();
+              });
+          },
+          py::arg("fn"),
+          "Register a Python callable(list[float]) -> float as the leaf evaluator.\n"
+          "The callable receives the board tensor (1152 floats) and must return\n"
+          "a value in [-1, 1] from White's perspective.");
+
+    m.def("clear_leaf_eval", &clear_leaf_eval,
+          "Revert to the built-in heuristic leaf evaluator.");
 }
