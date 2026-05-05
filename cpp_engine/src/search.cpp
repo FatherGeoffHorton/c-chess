@@ -1,13 +1,31 @@
 #include "engine/search.hpp"
 #include "engine/eval.hpp"
+#include "engine/features.hpp"
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstring>
+#include <functional>
+#include <vector>
 
 static constexpr int INF        = 2'000'000;
 static constexpr int MATE_SCORE = 1'000'000;
 static constexpr int MAX_PLY    = 64;
 static constexpr int ASP_DELTA  = 25;
+
+// ── ML leaf evaluator ─────────────────────────────────────────────────────────
+
+static std::function<float(const std::vector<float>&)> g_leaf_eval;
+static int g_asp_delta = ASP_DELTA;
+
+void set_leaf_eval(std::function<float(const std::vector<float>&)> fn) {
+    g_leaf_eval = std::move(fn);
+    g_asp_delta = 150;   // ML scores swing wider between depths than the heuristic
+}
+void clear_leaf_eval() {
+    g_leaf_eval = {};
+    g_asp_delta = ASP_DELTA;
+}
 
 // ── Transposition table ───────────────────────────────────────────────────────
 
@@ -63,6 +81,13 @@ static int mvv_lva(const chess::Move& m, const chess::Board& board) {
 }
 
 static int stm_eval(const chess::Board& board) {
+    if (g_leaf_eval) {
+        std::vector<float> tensor = board_to_tensor(board);
+        float raw    = g_leaf_eval(tensor);
+        float stm    = (board.sideToMove() == chess::Color::WHITE) ? raw : -raw;
+        stm = std::max(-0.9999f, std::min(0.9999f, stm));
+        return static_cast<int>(std::atanh(stm) * 600.0f);
+    }
     int v = evaluate(board);
     return (board.sideToMove() == chess::Color::WHITE) ? v : -v;
 }
@@ -357,7 +382,7 @@ SearchResult search(chess::Board& board, int max_depth, int time_ms) {
 
     for (int d = 1; d <= depth_limit && !ctx.abort; ++d) {
 
-        int delta  = ASP_DELTA;
+        int delta  = g_asp_delta;
         int asp_lo = (d >= 3) ? prev_score - delta : -INF;
         int asp_hi = (d >= 3) ? prev_score + delta :  INF;
 

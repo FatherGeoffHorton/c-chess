@@ -112,4 +112,27 @@ Notes.txt — Running log of modifications, bug fixes, and experiments
         d6: 58,572 → 16,448  (-72%)
       500ms time-budget now reaches depth 8 (was depth 5).
 
+2026-05-05  Redesign: single value network, no policy head, no ONNX (branch ml-value)
+    - Branched from 932ecf0 (NMP/LMR/PVS); discarded full ML imitation pipeline.
+    - Architecture: one ValueNet (3-layer MLP) replaces the C++ heuristic as the
+      alpha-beta leaf evaluator.  No policy head; minimax handles move selection.
+    - Feature vector (871 floats):
+        [0:768]    12 piece-type bitboards (planes 0-11 of pos.to_tensor())
+        [768:772]  Castling flags WK WQ BK BQ (scalar per plane)
+        [772]      Side to move
+        [773:837]  En-passant one-hot (plane 17, 64 floats)
+        [837:863]  Material thermometer: 26 bits, step=3 points, range [-36,+39]
+        [863:871]  Piece-count thermometer: 8 bits, step=4, thresholds 4..32
+    - ValueNet: Linear(871,512)→ReLU→Linear(512,256)→ReLU→Linear(256,128)→ReLU
+                →Linear(128,1)→Tanh.  Checkpoint stores model+hidden+cycle.
+    - Training (run_sf_training.py): ML vs Stockfish, MSE on game outcomes,
+      positions collected from both sides of every game.  No ONNX — workers
+      load .pt directly via MLSearchPlayer.
+    - MLSearchPlayer (players/ml_search_player.py): loads .pt with torch,
+      registers _eval() as set_leaf_eval callback before pos.search(), clears
+      after.  Pre-allocated input tensor avoids per-call allocation.
+    - set_leaf_eval / clear_leaf_eval re-added to C++ (search.hpp/cpp, bindings).
+      Aspiration window widens to ±150cp when ML eval is active.
+    - All cross-platform players load .pt files directly; no onnxruntime dependency.
+
 ================================================================================
