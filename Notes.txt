@@ -202,4 +202,12 @@ Notes.txt — Running log of modifications, bug fixes, and experiments
     - BUILDING.txt: step-by-step build instructions for macOS, Fedora/WSL2, and
       Windows cross-compilation from Fedora.
 
+2026-05-03  Wire MLPlayer into run_match.py and run_elo_estimate.py
+    - run_match.py: added mid_onnx, end_onnx, ml_temp fields; make_player() now
+      handles kind="ml" by constructing MLPlayer.  player_a defaults to "ml".
+    - run_elo_estimate.py: added agent="ml" support; same three ML fields added to
+      DEFAULTS/FIELDS; _game_worker() accepts and forwards them; agent.close() called
+      in finally block.  _run_level() passes ML args through worker_args tuple.
+    - TRAINING.txt: run_match.py and run_elo_estimate.py sections updated with new fields.
+
 ================================================================================

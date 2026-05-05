@@ -206,31 +206,36 @@ python/scripts/run_match.py
 ────────────────────────────────────────────────────────────────────────────────
 Run a match between two agents and record results to PGN + CSV.
 
-Field           Type        Default             Description
-─────────────── ──────────  ──────────────────  ────────────────────────────────
-player_a        str         alphabeta           random | alphabeta | stockfish
-player_b        str         stockfish           random | alphabeta | stockfish
-n_games         int         10                  Number of games
-ab_depth        int         4                   Alpha-beta search depth
-sf_elo          int         1500                Stockfish ELO limit (0 = unlimited)
-sf_time_ms      int         100                 Stockfish ms per move
-pgn_out         str         logs/match.pgn      PGN output path
+Field           Type        Default                         Description
+─────────────── ──────────  ──────────────────────────────  ────────────────────────────────
+player_a        str         ml                              random | alphabeta | stockfish | ml
+player_b        str         stockfish                       random | alphabeta | stockfish | ml
+n_games         int         10                              Number of games
+ab_depth        int         4                               Alpha-beta search depth
+sf_elo          int         1500                            Stockfish ELO limit (0 = unlimited)
+sf_time_ms      int         100                             Stockfish ms per move
+mid_onnx        opt_path    models/exported/midgame.onnx    ML midgame ONNX model
+end_onnx        opt_path    models/exported/endgame.onnx    ML endgame ONNX model (optional)
+ml_temp         float       0.0                             ML temperature (0 = greedy)
+pgn_out         str         logs/match.pgn                  PGN output path
 
 ────────────────────────────────────────────────────────────────────────────────
 python/scripts/run_elo_estimate.py
 ────────────────────────────────────────────────────────────────────────────────
 Estimate agent ELO by playing gauntlets against Stockfish at fixed skill levels.
 
-Field           Type        Default             Description
-─────────────── ──────────  ──────────────────  ────────────────────────────────
-agent           str         alphabeta           random | alphabeta
-ab_depth        int         4                   Alpha-beta search depth
-sf_time_ms      int         100                 Stockfish ms per move
-games_per_level int         40                  Max games per ELO level
-sf_elo_levels   str         1320,1400,1500,     Stockfish ELO levels to test
-                            1600,1800
-confidence      int         90                  % confidence for early stop (80/90/95/99)
-n_workers       int         0                   Parallel workers (0 = auto)
+Field           Type        Default                         Description
+─────────────── ──────────  ──────────────────────────────  ────────────────────────────────
+agent           str         alphabeta                       random | alphabeta | ml
+ab_depth        int         4                               Alpha-beta search depth
+sf_time_ms      int         100                             Stockfish ms per move
+games_per_level int         40                              Max games per ELO level
+sf_elo_levels   str         1320,1400,1500,1600,1800        Stockfish ELO levels to test
+confidence      int         90                              % confidence for early stop (80/90/95/99)
+n_workers       int         0                               Parallel workers (0 = auto)
+mid_onnx        opt_path    models/exported/midgame.onnx    ML midgame ONNX model
+end_onnx        opt_path    models/exported/endgame.onnx    ML endgame ONNX model (optional)
+ml_temp         float       0.0                             ML temperature (0 = greedy)
 
 ────────────────────────────────────────────────────────────────────────────────
 python/scripts/benchmark_engine.py

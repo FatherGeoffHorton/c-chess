@@ -37,16 +37,22 @@ DEFAULTS: dict = {
     "sf_elo_levels":   "1320,1400,1500,1600,1800",
     "confidence":      90,    # % confidence required for early stop (80/90/95/99)
     "n_workers":       0,     # 0 = auto (cpu_count)
+    "mid_onnx":        "models/exported/midgame.onnx",
+    "end_onnx":        "models/exported/endgame.onnx",
+    "ml_temp":         0.0,
 }
 
 FIELDS = [
-    ("agent",           "Agent  (random / alphabeta)",              "str"),
+    ("agent",           "Agent  (random / alphabeta / ml)",         "str"),
     ("ab_depth",        "Alpha-beta depth",                         "int"),
     ("sf_time_ms",      "Stockfish ms per move",                    "int"),
     ("games_per_level", "Max games per ELO level",                  "int"),
     ("sf_elo_levels",   "Stockfish ELO levels  (comma-separated)",  "str"),
     ("confidence",      "Confidence % for early stop  (80/90/95/99)", "int"),
     ("n_workers",       "Parallel workers  (0 = auto)",             "int"),
+    ("mid_onnx",        "ML midgame ONNX model",                    "opt_path"),
+    ("end_onnx",        "ML endgame ONNX model  (opt)",             "opt_path"),
+    ("ml_temp",         "ML temperature  (0 = greedy)",             "float"),
 ]
 
 # ── Statistical helpers ───────────────────────────────────────────────────────
@@ -101,16 +107,24 @@ def _interpolate_elo(levels: list[int], scores: list[float]) -> float | None:
 # ── Worker (runs in a child process) ─────────────────────────────────────────
 
 def _game_worker(project_root: str, agent_kind: str, ab_depth: int,
-                 sf_elo: int, sf_time_ms: int, game_idx: int) -> float:
+                 sf_elo: int, sf_time_ms: int, game_idx: int,
+                 mid_onnx: str = "", end_onnx: str = "",
+                 ml_temp: float = 0.0) -> float:
     sys.path.insert(0, project_root)
     sys.path.insert(0, str(Path(project_root) / "python"))
 
     from engine import Position
-    from players import AlphaBetaPlayer, RandomPlayer, StockfishPlayer
+    from players import AlphaBetaPlayer, MLPlayer, RandomPlayer, StockfishPlayer
     from scripts.run_match import play_game
 
-    agent = RandomPlayer() if agent_kind == "random" else AlphaBetaPlayer(depth=ab_depth)
-    sf    = StockfishPlayer(elo=sf_elo, time_ms=sf_time_ms)
+    if agent_kind == "random":
+        agent = RandomPlayer()
+    elif agent_kind == "ml":
+        agent = MLPlayer(mid_onnx, end_onnx or None, ml_temp)
+    else:
+        agent = AlphaBetaPlayer(depth=ab_depth)
+
+    sf = StockfishPlayer(elo=sf_elo, time_ms=sf_time_ms)
     try:
         white, black = (agent, sf) if game_idx % 2 == 0 else (sf, agent)
         game   = play_game(white, black, Position)
@@ -122,6 +136,7 @@ def _game_worker(project_root: str, agent_kind: str, ab_depth: int,
         return 0.5
     finally:
         sf.close()
+        agent.close()
 
 # ── HUD helpers ───────────────────────────────────────────────────────────────
 
@@ -164,7 +179,8 @@ def _run_level(sf_elo: int, n: int, workers: int,
     z    = _z_for(int(cfg["confidence"]))
     root = str(_PROJECT_ROOT)
     worker_args = [
-        (root, cfg["agent"], cfg["ab_depth"], sf_elo, cfg["sf_time_ms"], g)
+        (root, cfg["agent"], cfg["ab_depth"], sf_elo, cfg["sf_time_ms"], g,
+         cfg.get("mid_onnx", ""), cfg.get("end_onnx", ""), float(cfg.get("ml_temp", 0.0)))
         for g in range(n)
     ]
 
