@@ -235,4 +235,13 @@ Notes.txt — Running log of modifications, bug fixes, and experiments
       Loop: export ONNX → parallel games → split mid/end positions → value MSE
       training → checkpoint → repeat.  Curriculum via sf_elo field.
 
+2026-05-04  Pin FetchContent deps; add FETCHCONTENT_UPDATES_DISCONNECTED
+    - chess_lib was declared with GIT_TAG=master (a moving branch), so CMake
+      ran `git fetch` on every reconfigure — fatal on offline machines (Fedora/WSL2).
+    - Pinned chess_lib to commit 75b21b94 (the revision already in use on macOS).
+    - pybind11 was already pinned at v2.12.0 (a tag) but still fetched updates.
+    - Added `set(FETCHCONTENT_UPDATES_DISCONNECTED TRUE)` so once either dep is
+      downloaded, subsequent cmake -B build calls never contact GitHub.
+    - First configure on a fresh clone still needs internet; after that, offline.
+
 ================================================================================

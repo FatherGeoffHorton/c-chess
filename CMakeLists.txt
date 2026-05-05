@@ -7,11 +7,14 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 include(FetchContent)
 
-# Disservin chess library (header-only)
+# Never re-fetch once a dependency has been downloaded
+set(FETCHCONTENT_UPDATES_DISCONNECTED TRUE)
+
+# Disservin chess library (header-only) — pinned commit avoids branch-tracking fetches
 FetchContent_Declare(
     chess_lib
     GIT_REPOSITORY https://github.com/Disservin/chess-library.git
-    GIT_TAG        master
+    GIT_TAG        75b21b94d2ccc26ad5a13bbfa06da14001769a8d
     GIT_SHALLOW    TRUE
 )
 FetchContent_MakeAvailable(chess_lib)
