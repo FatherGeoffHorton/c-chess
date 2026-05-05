@@ -236,7 +236,7 @@ def run_sf_training(cfg: dict) -> None:
                         if end_model else ""
 
         mid_model.eval()
-        dummy = torch.zeros(1, 1152)
+        dummy = torch.zeros(1, 1152, device=device)
         torch.onnx.export(mid_model, dummy, mid_onnx_path,
             input_names=["features"], output_names=["policy","value"],
             dynamic_axes={"features":{0:"b"},"policy":{0:"b"},"value":{0:"b"}},
