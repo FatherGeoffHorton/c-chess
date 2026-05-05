@@ -216,7 +216,6 @@ sf_elo          int         1500                            Stockfish ELO limit 
 sf_time_ms      int         100                             Stockfish ms per move
 mid_onnx        opt_path    models/exported/midgame.onnx    ML midgame ONNX model
 end_onnx        opt_path    models/exported/endgame.onnx    ML endgame ONNX model (optional)
-ml_temp         float       0.0                             ML temperature (0 = greedy)
 pgn_out         str         logs/match.pgn                  PGN output path
 
 ────────────────────────────────────────────────────────────────────────────────
@@ -235,7 +234,34 @@ confidence      int         90                              % confidence for ear
 n_workers       int         0                               Parallel workers (0 = auto)
 mid_onnx        opt_path    models/exported/midgame.onnx    ML midgame ONNX model
 end_onnx        opt_path    models/exported/endgame.onnx    ML endgame ONNX model (optional)
-ml_temp         float       0.0                             ML temperature (0 = greedy)
+────────────────────────────────────────────────────────────────────────────────
+python/scripts/run_sf_training.py
+────────────────────────────────────────────────────────────────────────────────
+Train the value head by playing the ML network (value head + alpha-beta) against
+Stockfish.  Every position from both sides of every game is a training sample;
+label = game outcome from White's POV.  Policy head is not updated.
+
+Field           Type        Default             Description
+─────────────── ──────────  ──────────────────  ────────────────────────────────
+mid_ckpt        opt_path    (required)          Midgame PyTorch checkpoint (.pt)
+end_ckpt        opt_path    (optional)          Endgame PyTorch checkpoint (.pt)
+ab_depth        int         3                   ML alpha-beta depth
+sf_elo          int         1500                Stockfish ELO (0 = unlimited)
+sf_time_ms      int         100                 Stockfish ms per move
+games_per_cycle int         20                  Games played before each training update
+train_steps     int         200                 Gradient steps per cycle per network
+n_cycles        int         -1                  Total cycles (-1 = run until stopped)
+max_moves       int         200                 Max plies per game (draw cutoff)
+batch_size      int         256                 Training batch size
+lr              float       0.0001              Learning rate
+n_workers       int         0                   Parallel game workers (0 = auto)
+ckpt_every      int         5                   Save checkpoint every N cycles
+device          str         (blank)             cpu / gpu / blank = auto
+
+Recommended starting configuration:
+  sf_elo = 1320  (start easy; raise as network improves)
+  ab_depth = 3   (faster per move; 1.5s vs 3s for depth 4 with CoreML)
+  n_cycles = -1  (run until loss plateaus or interrupted)
 
 ────────────────────────────────────────────────────────────────────────────────
 python/scripts/benchmark_engine.py

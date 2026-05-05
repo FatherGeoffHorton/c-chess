@@ -222,4 +222,17 @@ Notes.txt — Running log of modifications, bug fixes, and experiments
     - Smoke test: constant-zero evaluator produces move=a2a3, score=0, 1387 nodes
       at depth 4; heuristic restored correctly by clear_leaf_eval().
 
+2026-05-04  GPU acceleration + Stockfish outcome training
+    - ml_search_player.py: switched to CoreML execution provider (Apple Neural
+      Engine) with CPU fallback; pre-allocated feature buffer; warm-up inference
+      in __init__; clean mid/end evaluator split.
+    - search.cpp: g_asp_delta widened to 150cp when ML eval is active (heuristic
+      uses 25cp).  Prevents excessive aspiration window re-searches with ML eval.
+    - run_sf_training.py: new script — trains value head by playing the ML network
+      (alpha-beta + value head) against Stockfish and fitting on game outcomes.
+      Every position from both sides of every game is a training sample; value
+      label = game outcome from White's POV (+1/-1/0).  Policy head not updated.
+      Loop: export ONNX → parallel games → split mid/end positions → value MSE
+      training → checkpoint → repeat.  Curriculum via sf_elo field.
+
 ================================================================================

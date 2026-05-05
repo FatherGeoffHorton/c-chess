@@ -8,21 +8,27 @@
 #include <functional>
 #include <vector>
 
-// ── Optional ML leaf evaluator ────────────────────────────────────────────────
-
-static std::function<float(const std::vector<float>&)> g_leaf_eval;
-
-void set_leaf_eval(std::function<float(const std::vector<float>&)> fn) {
-    g_leaf_eval = std::move(fn);
-}
-void clear_leaf_eval() {
-    g_leaf_eval = {};
-}
-
 static constexpr int INF        = 2'000'000;
 static constexpr int MATE_SCORE = 1'000'000;
 static constexpr int MAX_PLY    = 64;
 static constexpr int ASP_DELTA  = 25;
+
+// ── Optional ML leaf evaluator ────────────────────────────────────────────────
+
+static std::function<float(const std::vector<float>&)> g_leaf_eval;
+static int g_asp_delta = ASP_DELTA;   // widened when ML eval is active
+
+void set_leaf_eval(std::function<float(const std::vector<float>&)> fn) {
+    g_leaf_eval  = std::move(fn);
+    // ML eval scores (atanh scale) swing further between depths than the
+    // heuristic; a 25cp window causes excessive re-searches.  Use a wider
+    // initial window so the aspiration loop rarely fails.
+    g_asp_delta  = 150;
+}
+void clear_leaf_eval() {
+    g_leaf_eval  = {};
+    g_asp_delta  = ASP_DELTA;
+}
 
 // ── Transposition table ───────────────────────────────────────────────────────
 
@@ -379,7 +385,7 @@ SearchResult search(chess::Board& board, int max_depth, int time_ms) {
 
     for (int d = 1; d <= depth_limit && !ctx.abort; ++d) {
 
-        int delta  = ASP_DELTA;
+        int delta  = g_asp_delta;
         int asp_lo = (d >= 3) ? prev_score - delta : -INF;
         int asp_hi = (d >= 3) ? prev_score + delta :  INF;
 
