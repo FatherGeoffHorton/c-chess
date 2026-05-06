@@ -107,7 +107,7 @@ def main() -> None:
     ax_win = ax_loss.twinx()
 
     # Loss — left axis (orange)
-    ax_loss.plot(cycles, losses, color="#e05a2b", linewidth=0.8, alpha=0.4)
+    ax_loss.plot(cycles, losses, color="#e05a2b", linewidth=1.0, alpha=0.7, linestyle=":")
     ax_loss.plot(cycles, losses_sm, color="#e05a2b", linewidth=2.0,
                  label=f"Loss avg({smooth})")
     ax_loss.set_ylabel("MSE Loss", color="#e05a2b")
@@ -115,7 +115,7 @@ def main() -> None:
     ax_loss.yaxis.set_minor_locator(ticker.AutoMinorLocator())
 
     # Win % — right axis (blue)
-    ax_win.plot(cycles, winpct, color="#3a8fd1", linewidth=0.8, alpha=0.4)
+    ax_win.plot(cycles, winpct, color="#3a8fd1", linewidth=1.0, alpha=0.7, linestyle=":")
     ax_win.plot(cycles, winpct_sm, color="#3a8fd1", linewidth=2.0,
                 label=f"Win % avg({smooth})")
     ax_win.axhline(50, color="#3a8fd1", linewidth=0.8, linestyle=":")
