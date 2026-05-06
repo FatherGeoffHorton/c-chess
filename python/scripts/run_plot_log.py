@@ -33,11 +33,13 @@ def _latest_log() -> str:
 
 
 DEFAULTS: dict = {
-    "smooth": 10,   # rolling-average window (1 = raw only)
+    "log_file": "",   # always overridden with latest at runtime
+    "smooth":   10,   # rolling-average window (1 = raw only)
 }
 
 FIELDS = [
-    ("smooth", "Rolling-average window  (1 = none)", "int"),
+    ("log_file", "Log file  (blank = latest sf_training_*.csv)", "opt_path"),
+    ("smooth",   "Rolling-average window  (1 = none)",           "int"),
 ]
 
 
@@ -59,13 +61,13 @@ def main() -> None:
 
     cfg = dict(DEFAULTS)
     if CONFIG_FILE.exists():
-        saved = json.loads(CONFIG_FILE.read_text())
-        cfg["smooth"] = saved.get("smooth", DEFAULTS["smooth"])
+        cfg["smooth"] = json.loads(CONFIG_FILE.read_text()).get("smooth", DEFAULTS["smooth"])
+    cfg["log_file"] = _latest_log()
 
     cfg = run_config_tui(cfg, FIELDS)
     CONFIG_FILE.write_text(json.dumps({"smooth": cfg["smooth"]}, indent=2))
 
-    log_path = Path(_latest_log())
+    log_path = Path(cfg["log_file"]) if cfg["log_file"] else Path(_latest_log())
     if not log_path.exists():
         print("  No sf_training_*.csv found in logs/")
         return
