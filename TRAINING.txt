@@ -96,6 +96,7 @@ ckpt_every       int        5                                    Save checkpoint
 device           str        (blank)                              cpu / gpu / blank = auto
 book             opt_path   gm2001.bin                           Polyglot opening book (blank = none)
 book_max_ply     int        20                                   Max half-moves to use book
+buffer_cycles    int        10                                   Replay buffer depth in cycles (1 = off)
 
 ────────────────────────────────────────────────────────────────────────────────
 python/scripts/run_match.py

@@ -149,6 +149,17 @@ Notes.txt — Running log of modifications, bug fixes, and experiments
       run_elo_estimate.py.  Stockfish players are not wrapped (Stockfish has its
       own book logic).  Blank book field disables the feature.
 
+2026-05-06  Replay buffer for training stability
+    - Loss oscillation was caused by W/D/L variance over 20 games: adjacent cycles
+      could have 0 wins or 12 wins, producing wildly inconsistent label distributions.
+    - Added a rolling replay buffer (deque, maxlen=buffer_cycles) in run_sf_training.py.
+      Each cycle appends its augmented samples; training draws from the full buffer.
+      Default buffer_cycles=10 gives ~80k samples (10 cycles × 20 games × 4 augmentations
+      × ~100 positions), reducing label distribution variance by ~10×.
+    - HUD header shows current buffer fill (e.g. "buf 3/10") while warming up.
+    - positions column in the CSV still reflects the current cycle's sample count.
+    - buffer_cycles=1 restores the old behaviour.
+
 2026-05-06  Data augmentation: LR flip + color flip
     - Added augment_lr() and augment_color() to python/training/value_features.py.
     - Both operate on the raw 1152-float tensor before compute_features(), so the

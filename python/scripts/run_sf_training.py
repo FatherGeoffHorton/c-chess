@@ -19,6 +19,7 @@ import math
 import os
 import sys
 import time
+from collections import deque
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 
@@ -48,6 +49,7 @@ DEFAULTS: dict = {
     "device":          "",
     "book":            "gm2001.bin",
     "book_max_ply":    20,
+    "buffer_cycles":   10,
 }
 
 FIELDS = [
@@ -66,6 +68,7 @@ FIELDS = [
     ("device",          "Device  (cpu / gpu / blank = auto)",         "str"),
     ("book",            "Opening book  (.bin, blank = none)",         "opt_path"),
     ("book_max_ply",    "Max plies to use book",                      "int"),
+    ("buffer_cycles",   "Replay buffer depth  (cycles, 1 = off)",    "int"),
 ]
 
 # ── Worker ────────────────────────────────────────────────────────────────────
@@ -138,15 +141,17 @@ def _clear() -> None:
 
 
 def _hud(cfg: dict, device: str, n_workers: int,
-         t_start: float, log_name: str, status: str) -> None:
+         t_start: float, log_name: str, status: str,
+         buf_fill: int = 0, buf_depth: int = 1) -> None:
     sep = "─" * _HUD_W
     elapsed_min = (time.time() - t_start) / 60
+    buf_s = f"  ·  buf {buf_fill}/{buf_depth}" if buf_depth > 1 else ""
 
     print(sep)
     print(f"  ML(d{cfg['ab_depth']}) vs SF-{cfg['sf_elo']}"
           f"  ·  {device}  ·  {n_workers} workers")
     print(f"  {cfg['games_per_cycle']} games  ·  {cfg['train_steps']} steps"
-          f"  ·  lr {cfg['lr']}  ·  {elapsed_min:.1f} min elapsed")
+          f"  ·  lr {cfg['lr']}{buf_s}  ·  {elapsed_min:.1f} min elapsed")
     print(f"  {log_name}")
     print(sep)
     print(f"  {'Cycle':>5}  {'W':>4} {'D':>4} {'L':>4}  "
@@ -183,13 +188,15 @@ def main():
     from training.value_features import compute_features, augment_lr, augment_color
     from training.value_net import ValueNet
 
-    device     = resolve_device(cfg["device"] or None)
-    n_workers  = int(cfg["n_workers"]) or (os.cpu_count() or 2)
-    n_cycles   = int(cfg["n_cycles"])
-    ckpt_every = int(cfg["ckpt_every"])
-    steps      = int(cfg["train_steps"])
-    batch_size = int(cfg["batch_size"])
-    n_games    = int(cfg["games_per_cycle"])
+    device        = resolve_device(cfg["device"] or None)
+    n_workers     = int(cfg["n_workers"]) or (os.cpu_count() or 2)
+    n_cycles      = int(cfg["n_cycles"])
+    ckpt_every    = int(cfg["ckpt_every"])
+    steps         = int(cfg["train_steps"])
+    batch_size    = int(cfg["batch_size"])
+    n_games       = int(cfg["games_per_cycle"])
+    buffer_cycles = max(1, int(cfg.get("buffer_cycles", 10)))
+    _replay: deque[list] = deque(maxlen=buffer_cycles)
 
     # Load or create model
     ckpt_path = cfg["ckpt"]
@@ -240,7 +247,8 @@ def main():
 
             _clear()
             _hud(cfg, device, n_workers, t_total, log_path.name,
-                 f"● Cycle {cycle}  playing …  0/{n_games}")
+                 f"● Cycle {cycle}  playing …  0/{n_games}",
+                 len(_replay), buffer_cycles)
 
             with ProcessPoolExecutor(max_workers=n_workers,
                                      initializer=_init_worker,
@@ -276,17 +284,21 @@ def main():
                           f"  W{wins}/D{draws}/L{losses}", end="", flush=True)
 
             # ── Train ─────────────────────────────────────────────────────────
+            _replay.append(samples)
+            all_samples = [s for cyc in _replay for s in cyc]
+
             _clear()
             _hud(cfg, device, n_workers, t_total, log_path.name,
-                 f"● Cycle {cycle}  training {steps} steps …")
+                 f"● Cycle {cycle}  training {steps} steps  ({len(all_samples)} samples) …",
+                 len(_replay), buffer_cycles)
 
             loss_avg = float("nan")
-            if len(samples) >= batch_size:
+            if len(all_samples) >= batch_size:
                 net.train()
                 total_loss = 0.0
-                feats_np   = np.stack([s[0] for s in samples])
-                vals_np    = np.array([s[1] for s in samples], dtype=np.float32)
-                n          = len(samples)
+                feats_np   = np.stack([s[0] for s in all_samples])
+                vals_np    = np.array([s[1] for s in all_samples], dtype=np.float32)
+                n          = len(all_samples)
                 for _ in range(steps):
                     idx     = np.random.randint(0, n, batch_size)
                     feats_t = torch.from_numpy(feats_np[idx]).to(device)
@@ -329,7 +341,8 @@ def main():
                 status += f"  [{len(errors)} worker error(s)]"
 
             _clear()
-            _hud(cfg, device, n_workers, t_total, log_path.name, status)
+            _hud(cfg, device, n_workers, t_total, log_path.name, status,
+                 len(_replay), buffer_cycles)
 
     except KeyboardInterrupt:
         pass
