@@ -132,7 +132,7 @@ def _play_game(game_idx: int, max_moves: int,
 
         if book is not None:
             while ply < book_max_ply:
-                mv = book.get_move(pos.hash())
+                mv = book.probe(pos.hash())
                 if not mv:
                     break
                 pos.make_move(mv)
