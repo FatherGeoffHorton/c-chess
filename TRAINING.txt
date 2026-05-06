@@ -132,6 +132,17 @@ book             opt_path   gm2001.bin                           Polyglot openin
 book_max_ply     int        20                                   Max half-moves to use book
 
 ────────────────────────────────────────────────────────────────────────────────
+python/scripts/run_plot_log.py
+────────────────────────────────────────────────────────────────────────────────
+Plot a training CSV log (loss + win-rate over cycles).  Defaults to the
+most-recently-modified sf_training_*.csv in logs/.
+
+Field     Type      Default   Description
+───────── ────────  ───────── ──────────────────────────────────
+log_file  opt_path  (latest)  Path to sf_training_*.csv log
+smooth    int       10        Rolling-average window (1 = raw only)
+
+────────────────────────────────────────────────────────────────────────────────
 python/scripts/benchmark_engine.py
 ────────────────────────────────────────────────────────────────────────────────
 Measure C++ engine move-generation speed (positions/sec).
