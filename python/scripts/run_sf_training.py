@@ -20,7 +20,7 @@ import os
 import sys
 import time
 from collections import deque
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import ProcessPoolExecutor, wait, FIRST_COMPLETED
 from pathlib import Path
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -244,6 +244,7 @@ def main():
             samples: list[tuple] = []
             wins = draws = losses = 0
             errors: list[str] = []
+            decisive = 0
 
             _clear()
             _hud(cfg, device, n_workers, t_total, log_path.name,
@@ -253,35 +254,49 @@ def main():
             with ProcessPoolExecutor(max_workers=n_workers,
                                      initializer=_init_worker,
                                      initargs=init_args) as pool:
-                futures = {pool.submit(_play_game, g, int(cfg["max_moves"])): g
-                           for g in range(n_games)}
-                done = 0
-                for fut in as_completed(futures):
-                    try:
-                        game = fut.result()
-                    except Exception as e:
-                        errors.append(str(e)[:60])
-                        done += 1
-                        continue
-                    r    = game["result"]
-                    ml_w = game["ml_is_white"]
-                    if   r == "1-0":  wins   += ml_w;  losses += not ml_w
-                    elif r == "0-1":  losses += ml_w;  wins   += not ml_w
-                    else:             draws  += 1
-                    for t_raw in game["tensors"]:
-                        v  = np.float32(game["value"])
-                        t_lr    = augment_lr(t_raw)
-                        t_col   = augment_color(t_raw)
-                        t_lrcol = augment_lr(t_col)
-                        samples.append((compute_features(t_raw).copy(),    v))
-                        samples.append((compute_features(t_lr).copy(),     v))
-                        samples.append((compute_features(t_col).copy(),   -v))
-                        samples.append((compute_features(t_lrcol).copy(), -v))
-                    done += 1
-                    filled = done * 20 // n_games
-                    bar    = "█" * filled + "░" * (20 - filled)
-                    print(f"\r  ● Cycle {cycle}  [{bar}] {done}/{n_games}"
-                          f"  W{wins}/D{draws}/L{losses}", end="", flush=True)
+                pending: set = set()
+                game_idx = 0
+                max_moves = int(cfg["max_moves"])
+
+                for _ in range(min(n_workers, n_games)):
+                    pending.add(pool.submit(_play_game, game_idx, max_moves))
+                    game_idx += 1
+
+                while decisive < n_games:
+                    done_futs, pending = wait(pending, return_when=FIRST_COMPLETED)
+                    for fut in done_futs:
+                        try:
+                            game = fut.result()
+                        except Exception as e:
+                            errors.append(str(e)[:60])
+                            game = None
+
+                        if game is not None:
+                            r    = game["result"]
+                            ml_w = game["ml_is_white"]
+                            if   r == "1-0":  wins   += ml_w;  losses += not ml_w
+                            elif r == "0-1":  losses += ml_w;  wins   += not ml_w
+                            else:             draws  += 1
+                            if r != "1/2-1/2":
+                                decisive += 1
+                                for t_raw in game["tensors"]:
+                                    v       = np.float32(game["value"])
+                                    t_lr    = augment_lr(t_raw)
+                                    t_col   = augment_color(t_raw)
+                                    t_lrcol = augment_lr(t_col)
+                                    samples.append((compute_features(t_raw).copy(),    v))
+                                    samples.append((compute_features(t_lr).copy(),     v))
+                                    samples.append((compute_features(t_col).copy(),   -v))
+                                    samples.append((compute_features(t_lrcol).copy(), -v))
+
+                        if decisive + len(pending) < n_games:
+                            pending.add(pool.submit(_play_game, game_idx, max_moves))
+                            game_idx += 1
+
+                        filled = decisive * 20 // n_games
+                        bar    = "█" * filled + "░" * (20 - filled)
+                        print(f"\r  ● Cycle {cycle}  [{bar}] {decisive}/{n_games}"
+                              f"  W{wins}/D{draws}/L{losses}", end="", flush=True)
 
             # ── Train ─────────────────────────────────────────────────────────
             _replay.append(samples)
@@ -324,7 +339,7 @@ def main():
                 w = csv.DictWriter(f, fieldnames=log_cols)
                 if cycle == start_cycle + 1:
                     w.writeheader()
-                w.writerow({"cycle": cycle, "games": n_games,
+                w.writerow({"cycle": cycle, "games": wins + draws + losses,
                             "positions": len(samples),
                             "W": wins, "D": draws, "L": losses,
                             "loss": f"{loss_avg:.6f}",

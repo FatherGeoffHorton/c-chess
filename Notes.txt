@@ -149,6 +149,15 @@ Notes.txt — Running log of modifications, bug fixes, and experiments
       run_elo_estimate.py.  Stockfish players are not wrapped (Stockfish has its
       own book logic).  Blank book field disables the feature.
 
+2026-05-06  Play until 20 decisive games per cycle; discard draws
+    - Training cycle now loops until n_games decisive (non-drawn) results are
+      collected.  Each draw triggers one additional game submission so the worker
+      pool stays saturated.  Draws are counted in the HUD/CSV but contribute no
+      training samples.
+    - Switched from as_completed to wait(FIRST_COMPLETED) to support dynamic
+      future submission.
+    - games column in CSV now reflects actual games played (decisive + draws).
+
 2026-05-06  Replay buffer for training stability
     - Loss oscillation was caused by W/D/L variance over 20 games: adjacent cycles
       could have 0 wins or 12 wins, producing wildly inconsistent label distributions.
