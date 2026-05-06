@@ -27,6 +27,31 @@ FEATURE_SIZE = 768 + 4 + 1 + 64 + len(_MAT_THR) + len(_PC_THR)  # 871
 # Module-level buffer — safe for multiprocessing (each process gets its own copy)
 _buf = np.zeros(FEATURE_SIZE, dtype=np.float32)
 
+# Permutation indices for raw-tensor augmentation (18 planes × 64 squares)
+_LR_PERM  = np.array([r * 8 + (7 - f) for r in range(8) for f in range(8)], dtype=np.intp)
+_ROT_PERM = np.arange(63, -1, -1, dtype=np.intp)   # 180° rotation: square i → 63-i
+
+
+def augment_lr(tensor) -> np.ndarray:
+    """File-mirror a raw 1152-float board tensor.  Value label is unchanged."""
+    t = np.asarray(tensor, dtype=np.float32).reshape(18, 64)
+    r = t[:, _LR_PERM].copy()
+    r[12], r[13] = r[13].copy(), r[12].copy()   # WK↔WQ
+    r[14], r[15] = r[15].copy(), r[14].copy()   # BK↔BQ
+    return r.reshape(1152)
+
+
+def augment_color(tensor) -> np.ndarray:
+    """Color-flip a raw 1152-float board tensor (180° rotation + swap sides).
+    Caller must negate the value label."""
+    t = np.asarray(tensor, dtype=np.float32).reshape(18, 64)
+    r = t[:, _ROT_PERM].copy()
+    r[:6], r[6:12] = r[6:12].copy(), r[:6].copy()   # White↔Black piece planes
+    r[12], r[14]   = r[14].copy(), r[12].copy()      # WK↔BK
+    r[13], r[15]   = r[15].copy(), r[13].copy()      # WQ↔BQ
+    r[16]          = 1.0 - r[16]                     # flip STM
+    return r.reshape(1152)
+
 
 def compute_features(tensor) -> np.ndarray:
     """

@@ -180,7 +180,7 @@ def main():
     import torch
     import torch.nn.functional as F
 
-    from training.value_features import compute_features
+    from training.value_features import compute_features, augment_lr, augment_color
     from training.value_net import ValueNet
 
     device     = resolve_device(cfg["device"] or None)
@@ -261,8 +261,14 @@ def main():
                     elif r == "0-1":  losses += ml_w;  wins   += not ml_w
                     else:             draws  += 1
                     for t_raw in game["tensors"]:
-                        feat = compute_features(t_raw).copy()
-                        samples.append((feat, np.float32(game["value"])))
+                        v  = np.float32(game["value"])
+                        t_lr    = augment_lr(t_raw)
+                        t_col   = augment_color(t_raw)
+                        t_lrcol = augment_lr(t_col)
+                        samples.append((compute_features(t_raw).copy(),    v))
+                        samples.append((compute_features(t_lr).copy(),     v))
+                        samples.append((compute_features(t_col).copy(),   -v))
+                        samples.append((compute_features(t_lrcol).copy(), -v))
                     done += 1
                     filled = done * 20 // n_games
                     bar    = "█" * filled + "░" * (20 - filled)

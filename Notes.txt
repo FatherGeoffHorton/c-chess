@@ -149,4 +149,16 @@ Notes.txt — Running log of modifications, bug fixes, and experiments
       run_elo_estimate.py.  Stockfish players are not wrapped (Stockfish has its
       own book logic).  Blank book field disables the feature.
 
+2026-05-06  Data augmentation: LR flip + color flip
+    - Added augment_lr() and augment_color() to python/training/value_features.py.
+    - Both operate on the raw 1152-float tensor before compute_features(), so the
+      material and piece-count thermometers are computed correctly from the
+      transformed tensor rather than approximated on the feature vector.
+    - LR flip: file-mirror all 18 planes, swap WK↔WQ and BK↔BQ castling planes;
+      value label unchanged.
+    - Color flip: 180° rotation of all planes, swap White↔Black piece planes (0-5↔6-11),
+      swap WK↔BK and WQ↔BQ, flip STM; value label negated.
+    - run_sf_training.py now generates 4 samples per position: original, LR,
+      color-flip, and LR+color.  Effective dataset size is 4×.
+
 ================================================================================
