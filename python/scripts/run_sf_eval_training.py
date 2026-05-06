@@ -35,8 +35,9 @@ _PYTHON_ROOT  = _PROJECT_ROOT / "python"
 sys.path.insert(0, str(_PROJECT_ROOT))
 sys.path.insert(0, str(_PYTHON_ROOT))
 
-from core.config_tui import run_config_tui
-from core.utils import CONFIG_DIR, LOG_DIR, CKPT_DIR, ensure_dirs, resolve_device
+from core.config_tui    import run_config_tui
+from core.utils         import CONFIG_DIR, LOG_DIR, ensure_dirs, resolve_device
+from training.value_net import save_checkpoint
 
 CONFIG_FILE = CONFIG_DIR / "run_sf_eval_training.json"
 
@@ -378,7 +379,7 @@ def main() -> None:
             # ── Checkpoint ────────────────────────────────────────────────────
             saved_name = ""
             if cycle % ckpt_every == 0:
-                saved_name = _save(net, cycle).name
+                saved_name = save_checkpoint(net, cycle).name
 
             # ── Log ───────────────────────────────────────────────────────────
             with log_path.open("a", newline="") as f:
@@ -408,20 +409,11 @@ def main() -> None:
     except KeyboardInterrupt:
         pass
 
-    _save(net, cycle)
+    save_checkpoint(net, cycle)
     print(f"\n\n  Done — {cycle} cycles in {(time.time()-t_total)/60:.1f} min")
     print(f"  Log: {log_path}")
 
 
-def _save(net, cycle: int) -> Path:
-    import shutil
-    import torch
-    path = CKPT_DIR / f"value_cycle{cycle:04d}.pt"
-    torch.save({"model": net.state_dict(),
-                "hidden": list(net.hidden),
-                "cycle": cycle}, path)
-    shutil.copy2(path, CKPT_DIR / "value_latest.pt")
-    return path
 
 
 if __name__ == "__main__":

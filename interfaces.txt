@@ -69,6 +69,31 @@ class Trainer:
     load(path)
 
 --------------------------------------------------------------------------------
+Python — python/core/ml_vs_sf.py
+--------------------------------------------------------------------------------
+
+init_worker(project_root: str, ckpt_path: str, ab_depth: int,
+            sf_elo: int, sf_time_ms: int,
+            book_path: str, book_max_ply: int) -> None
+    # ProcessPoolExecutor initializer; sets up MLSearchPlayer + StockfishPlayer globals
+
+play_game(game_idx: int, max_moves: int) -> dict
+    # Returns {"tensors": list, "value": float, "result": str, "ml_is_white": bool}
+    # game_idx % 2 == 0 → ML plays White; odd → ML plays Black
+
+--------------------------------------------------------------------------------
+Python — python/training/value_net.py
+--------------------------------------------------------------------------------
+
+class ValueNet(nn.Module):
+    __init__(hidden: tuple[int,...] = (512, 256, 128))
+    forward(x: Tensor[B, 871]) -> Tensor[B, 1]   # tanh-squashed, White's POV
+    hidden: tuple[int, ...]
+
+save_checkpoint(net: ValueNet, cycle: int) -> Path
+    # Saves to CKPT_DIR/value_cycle{N:04d}.pt and copies to value_latest.pt
+
+--------------------------------------------------------------------------------
 Python — python/core/utils.py
 --------------------------------------------------------------------------------
 

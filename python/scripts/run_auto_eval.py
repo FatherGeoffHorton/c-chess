@@ -22,7 +22,8 @@ _PYTHON_ROOT  = _PROJECT_ROOT / "python"
 sys.path.insert(0, str(_PROJECT_ROOT))
 sys.path.insert(0, str(_PYTHON_ROOT))
 
-from core.utils import CONFIG_DIR, LOG_DIR, ensure_dirs
+from core.ml_vs_sf import init_worker as _init_worker, play_game as _play_game
+from core.utils    import CONFIG_DIR, LOG_DIR, ensure_dirs
 
 CONFIG_FILE = CONFIG_DIR / "run_auto_eval.json"
 LOG_FILE    = LOG_DIR / "auto_eval.csv"
@@ -39,56 +40,6 @@ DEFAULTS: dict = {
     "n_workers":    0,
     "max_moves":    200,
 }
-
-# ── Worker ────────────────────────────────────────────────────────────────────
-
-_worker_agent = None
-_worker_sf    = None
-
-
-def _init_worker(project_root: str, ckpt_path: str, ab_depth: int,
-                 sf_elo: int, sf_time_ms: int,
-                 book_path: str, book_max_ply: int) -> None:
-    global _worker_agent, _worker_sf
-    sys.path.insert(0, project_root)
-    sys.path.insert(0, str(Path(project_root) / "python"))
-    from players.ml_search_player import MLSearchPlayer
-    from players.stockfish_player import StockfishPlayer
-    agent = MLSearchPlayer(ckpt_path, depth=ab_depth, device="cpu")
-    if book_path:
-        from players.book_player import BookPlayer
-        agent = BookPlayer(agent, book_path, max_ply=book_max_ply)
-    _worker_agent = agent
-    _worker_sf    = StockfishPlayer(elo=sf_elo, time_ms=sf_time_ms)
-
-
-def _play_game(game_idx: int, max_moves: int) -> dict:
-    import math
-    from engine import Position
-    pos = Position()
-    if game_idx % 2 == 0:
-        white, black = _worker_agent, _worker_sf
-    else:
-        white, black = _worker_sf, _worker_agent
-    white.new_game()
-    black.new_game()
-    ply = 0
-    while not pos.is_terminal() and ply < max_moves:
-        player = white if ply % 2 == 0 else black
-        uci    = player.choose_move(pos)
-        if not uci:
-            break
-        pos.make_move(uci)
-        ply += 1
-    if pos.is_terminal():
-        r     = pos.result()
-        import math as _m
-        value = 0.0 if _m.isnan(r) else float(r)
-    else:
-        value = 0.0
-    result_str = "1-0" if value > 0.5 else "0-1" if value < -0.5 else "1/2-1/2"
-    return {"result": result_str, "ml_is_white": (game_idx % 2 == 0)}
-
 
 # ── Main ──────────────────────────────────────────────────────────────────────
 
