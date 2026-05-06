@@ -299,7 +299,6 @@ def main() -> None:
             cycle += 1
 
             samples: list[tuple] = []
-            errors:  list[str]   = []
 
             _clear()
             _hud(cfg, device, n_workers, t_total, log_path.name,
@@ -314,23 +313,23 @@ def main() -> None:
                     done_count += 1
                     try:
                         game = fut.result()
-                    except Exception as e:
+                    except Exception:
                         import traceback
-                        err = traceback.format_exc()
-                        errors.append(str(e))
-                        print(err, file=sys.stderr, flush=True)
-                        game = None
+                        print(f"\n[game {futs[fut]} failed]", file=sys.stderr, flush=True)
+                        traceback.print_exc(file=sys.stderr)
+                        for f in futs:
+                            f.cancel()
+                        raise
 
-                    if game is not None:
-                        for t_raw, lbl in game["raw_samples"]:
-                            lv      = np.float32(lbl)
-                            t_lr    = augment_lr(t_raw)
-                            t_col   = augment_color(t_raw)
-                            t_lrcol = augment_lr(t_col)
-                            samples.append((compute_features(t_raw).copy(),    lv))
-                            samples.append((compute_features(t_lr).copy(),     lv))
-                            samples.append((compute_features(t_col).copy(),   -lv))
-                            samples.append((compute_features(t_lrcol).copy(), -lv))
+                    for t_raw, lbl in game["raw_samples"]:
+                        lv      = np.float32(lbl)
+                        t_lr    = augment_lr(t_raw)
+                        t_col   = augment_color(t_raw)
+                        t_lrcol = augment_lr(t_col)
+                        samples.append((compute_features(t_raw).copy(),    lv))
+                        samples.append((compute_features(t_lr).copy(),     lv))
+                        samples.append((compute_features(t_col).copy(),   -lv))
+                        samples.append((compute_features(t_lrcol).copy(), -lv))
 
                     filled = done_count * 20 // n_games
                     bar    = "█" * filled + "░" * (20 - filled)
@@ -401,8 +400,6 @@ def main() -> None:
             status = f"● Cycle {cycle} done"
             if saved_name:
                 status += f"  → {saved_name}"
-            if errors:
-                status += f"  [{len(errors)} err: {errors[0][:80]}]"
 
             _clear()
             _hud(cfg, device, n_workers, t_total, log_path.name, status,
