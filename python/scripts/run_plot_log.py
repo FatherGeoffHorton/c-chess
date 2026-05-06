@@ -101,29 +101,35 @@ def main() -> None:
     winpct_sm = _rolling(winpct, smooth)
 
     # ── Plot ──────────────────────────────────────────────────────────────────
-    fig, (ax_loss, ax_win) = plt.subplots(2, 1, figsize=(10, 7), sharex=True)
+    fig, ax_loss = plt.subplots(figsize=(10, 5))
     fig.suptitle(log_path.name, fontsize=10, color="#888888")
 
-    # Loss panel
-    ax_loss.plot(cycles, losses, color="#aaaaaa", linewidth=0.8,
-                 alpha=0.6, label="raw")
-    ax_loss.plot(cycles, losses_sm, color="#e05a2b", linewidth=1.8,
-                 label=f"avg({smooth})")
-    ax_loss.set_ylabel("MSE Loss")
-    ax_loss.legend(loc="upper right", fontsize=8)
-    ax_loss.grid(True, linestyle="--", alpha=0.4)
+    ax_win = ax_loss.twinx()
+
+    # Loss — left axis (orange)
+    ax_loss.plot(cycles, losses, color="#e05a2b", linewidth=0.8, alpha=0.4)
+    ax_loss.plot(cycles, losses_sm, color="#e05a2b", linewidth=2.0,
+                 label=f"Loss avg({smooth})")
+    ax_loss.set_ylabel("MSE Loss", color="#e05a2b")
+    ax_loss.tick_params(axis="y", labelcolor="#e05a2b")
     ax_loss.yaxis.set_minor_locator(ticker.AutoMinorLocator())
 
-    # Win-rate panel
-    ax_win.plot(cycles, winpct, color="#aaaaaa", linewidth=0.8, alpha=0.6)
-    ax_win.plot(cycles, winpct_sm, color="#3a8fd1", linewidth=1.8,
-                label=f"avg({smooth})")
-    ax_win.axhline(50, color="#888888", linewidth=0.8, linestyle=":")
-    ax_win.set_ylabel("ML Win %")
-    ax_win.set_xlabel("Cycle")
+    # Win % — right axis (blue)
+    ax_win.plot(cycles, winpct, color="#3a8fd1", linewidth=0.8, alpha=0.4)
+    ax_win.plot(cycles, winpct_sm, color="#3a8fd1", linewidth=2.0,
+                label=f"Win % avg({smooth})")
+    ax_win.axhline(50, color="#3a8fd1", linewidth=0.8, linestyle=":")
+    ax_win.set_ylabel("ML Win %", color="#3a8fd1")
+    ax_win.tick_params(axis="y", labelcolor="#3a8fd1")
     ax_win.set_ylim(0, 100)
-    ax_win.legend(loc="lower right", fontsize=8)
-    ax_win.grid(True, linestyle="--", alpha=0.4)
+
+    ax_loss.set_xlabel("Cycle")
+    ax_loss.grid(True, linestyle="--", alpha=0.3)
+
+    # Combined legend
+    lines  = ax_loss.get_lines()[1:2] + ax_win.get_lines()[1:2]
+    labels = [l.get_label() for l in lines]
+    ax_loss.legend(lines, labels, loc="upper right", fontsize=8)
 
     plt.tight_layout()
     plt.show()
