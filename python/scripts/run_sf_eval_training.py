@@ -79,13 +79,8 @@ FIELDS = [
 ]
 
 # ── Worker ────────────────────────────────────────────────────────────────────
-
-_sf_proc        = None
-_sf_time_ms_w   = None
-_label_scale_w  = None
-_book_w         = None
-_book_max_ply_w = None
-
+# No global state or initializer — each game creates and owns its Stockfish
+# process, avoiding BrokenProcessPool failures from initializer exceptions.
 
 def _sf_send(proc, cmd: str) -> None:
     proc.stdin.write(cmd + "\n")
@@ -118,79 +113,77 @@ def _launch_sf(elo: int) -> subprocess.Popen:
     return proc
 
 
-def _init_worker(project_root: str, sf_elo: int, sf_time_ms: int,
-                 label_scale: int, book_path: str, book_max_ply: int) -> None:
-    global _sf_proc, _sf_time_ms_w, _label_scale_w, _book_w, _book_max_ply_w
-    sys.path.insert(0, project_root)
-    sys.path.insert(0, str(Path(project_root) / "python"))
-    _sf_time_ms_w   = sf_time_ms
-    _label_scale_w  = label_scale
-    _book_max_ply_w = book_max_ply
-    _sf_proc        = _launch_sf(sf_elo)
-    if book_path:
-        from core.opening_book import OpeningBook
-        _book_w = OpeningBook(book_path)
-
-
-def _play_game(game_idx: int, max_moves: int) -> dict:
+def _play_game(game_idx: int, max_moves: int,
+               sf_elo: int, sf_time_ms: int, label_scale: int,
+               book_path: str, book_max_ply: int) -> dict:
     import math as _math
     from engine import Position
 
-    pos    = Position()
-    played: list[str] = []
-    ply    = 0
+    book = None
+    if book_path:
+        from core.opening_book import OpeningBook
+        book = OpeningBook(book_path)
 
-    if _book_w is not None:
-        while ply < _book_max_ply_w:
-            mv = _book_w.get_move(pos.hash())
-            if not mv:
+    proc = _launch_sf(sf_elo)
+    try:
+        pos    = Position()
+        played: list[str] = []
+        ply    = 0
+
+        if book is not None:
+            while ply < book_max_ply:
+                mv = book.get_move(pos.hash())
+                if not mv:
+                    break
+                pos.make_move(mv)
+                played.append(mv)
+                ply += 1
+
+        raw_samples: list[tuple] = []
+
+        while not pos.is_terminal() and ply < max_moves:
+            pos_cmd = ("position startpos moves " + " ".join(played)
+                       if played else "position startpos")
+            _sf_send(proc, pos_cmd)
+            _sf_send(proc, f"go movetime {sf_time_ms}")
+
+            score_cp = 0
+            move     = None
+            while True:
+                line = proc.stdout.readline().strip()
+                if not line:
+                    continue
+                if line.startswith("info"):
+                    m = re.search(r"score cp (-?\d+)", line)
+                    if m:
+                        score_cp = int(m.group(1))
+                    m2 = re.search(r"score mate (-?\d+)", line)
+                    if m2:
+                        score_cp = 30000 if int(m2.group(1)) > 0 else -30000
+                elif line.startswith("bestmove"):
+                    parts = line.split()
+                    mv    = parts[1] if len(parts) > 1 else "(none)"
+                    move  = None if mv == "(none)" else mv
+                    break
+
+            if move is None:
                 break
-            pos.make_move(mv)
-            played.append(mv)
+
+            tensor   = pos.to_tensor()
+            stm_sign = 1 if ply % 2 == 0 else -1
+            label    = float(stm_sign * _math.tanh(score_cp / label_scale))
+            raw_samples.append((tensor, label))
+
+            pos.make_move(move)
+            played.append(move)
             ply += 1
 
-    _sf_send(_sf_proc, "ucinewgame")
-    _sf_send(_sf_proc, "isready")
-    _sf_wait(_sf_proc, "readyok")
-
-    raw_samples: list[tuple] = []
-
-    while not pos.is_terminal() and ply < max_moves:
-        pos_cmd = ("position startpos moves " + " ".join(played)
-                   if played else "position startpos")
-        _sf_send(_sf_proc, pos_cmd)
-        _sf_send(_sf_proc, f"go movetime {_sf_time_ms_w}")
-
-        score_cp = 0
-        move     = None
-        while True:
-            line = _sf_proc.stdout.readline().strip()
-            if not line:
-                continue
-            if line.startswith("info"):
-                m = re.search(r"score cp (-?\d+)", line)
-                if m:
-                    score_cp = int(m.group(1))
-                m2 = re.search(r"score mate (-?\d+)", line)
-                if m2:
-                    score_cp = 30000 if int(m2.group(1)) > 0 else -30000
-            elif line.startswith("bestmove"):
-                parts = line.split()
-                mv    = parts[1] if len(parts) > 1 else "(none)"
-                move  = None if mv == "(none)" else mv
-                break
-
-        if move is None:
-            break
-
-        tensor   = pos.to_tensor()
-        stm_sign = 1 if ply % 2 == 0 else -1
-        label    = float(stm_sign * _math.tanh(score_cp / _label_scale_w))
-        raw_samples.append((tensor, label))
-
-        pos.make_move(move)
-        played.append(move)
-        ply += 1
+    finally:
+        try:
+            _sf_send(proc, "quit")
+            proc.wait(timeout=3)
+        except Exception:
+            proc.terminate()
 
     return {"raw_samples": raw_samples}
 
@@ -290,7 +283,7 @@ def main() -> None:
         full = _PROJECT_ROOT / book_path
         book_path = str(full) if full.exists() else ""
 
-    init_args = (str(_PROJECT_ROOT), int(cfg["sf_elo"]), int(cfg["sf_time_ms"]),
+    game_args = (max_moves, int(cfg["sf_elo"]), int(cfg["sf_time_ms"]),
                  label_scale, book_path, int(cfg.get("book_max_ply", 20)))
 
     cycle   = start_cycle
@@ -313,10 +306,8 @@ def main() -> None:
                  f"● Cycle {cycle}  playing …  0/{n_games}",
                  len(_replay), buffer_cycles)
 
-            with ProcessPoolExecutor(max_workers=n_workers,
-                                     initializer=_init_worker,
-                                     initargs=init_args) as pool:
-                futs       = {pool.submit(_play_game, i, max_moves): i
+            with ProcessPoolExecutor(max_workers=n_workers) as pool:
+                futs       = {pool.submit(_play_game, i, *game_args): i
                               for i in range(n_games)}
                 done_count = 0
                 for fut in as_completed(futs):
@@ -324,7 +315,10 @@ def main() -> None:
                     try:
                         game = fut.result()
                     except Exception as e:
-                        errors.append(str(e)[:60])
+                        import traceback
+                        err = traceback.format_exc()
+                        errors.append(str(e))
+                        print(err, file=sys.stderr, flush=True)
                         game = None
 
                     if game is not None:
@@ -408,7 +402,7 @@ def main() -> None:
             if saved_name:
                 status += f"  → {saved_name}"
             if errors:
-                status += f"  [{len(errors)} worker error(s)]"
+                status += f"  [{len(errors)} err: {errors[0][:80]}]"
 
             _clear()
             _hud(cfg, device, n_workers, t_total, log_path.name, status,
