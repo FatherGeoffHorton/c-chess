@@ -144,6 +144,33 @@ log_file  opt_path  (latest)  Path to sf_training_*.csv log
 smooth    int       10        Rolling-average window (1 = raw only)
 
 ────────────────────────────────────────────────────────────────────────────────
+python/scripts/run_auto_eval.py  (headless — called by autoeval.sh)
+────────────────────────────────────────────────────────────────────────────────
+Play a fixed-size match against Stockfish and append one row to logs/auto_eval.csv.
+No TUI.  Reads config/run_auto_eval.json (created with defaults on first run).
+Designed to run hourly via launchd; can also be run manually.
+
+  ./autoeval.sh --enable    Install plist + start hourly schedule
+  ./autoeval.sh --disable   Stop schedule (plist stays installed)
+  ./autoeval.sh --status    Check whether the job is loaded
+  ./autoeval.sh --run       Run one eval immediately (same as launchd)
+
+Field         Type       Default                              Description
+──────────── ────────── ──────────────────────────────────── ────────────────
+ckpt          opt_path   models/checkpoints/value_latest.pt  Checkpoint to evaluate
+sf_elo        int        1320                                 Stockfish ELO to play against
+n_games       int        20                                   Games per eval run
+ab_depth      int        3                                    ML alpha-beta depth
+sf_time_ms    int        100                                  Stockfish ms per move
+book          opt_path   gm2001.bin                           Polyglot opening book (blank = none)
+book_max_ply  int        20                                   Max half-moves to use book
+n_workers     int        0                                    Parallel workers (0 = auto)
+max_moves     int        200                                  Max plies per game
+
+Output appended to: logs/auto_eval.csv
+Daemon stdout/stderr: logs/auto_eval_daemon.log
+
+────────────────────────────────────────────────────────────────────────────────
 python/scripts/benchmark_engine.py
 ────────────────────────────────────────────────────────────────────────────────
 Measure C++ engine move-generation speed (positions/sec).

@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.cchess.autoeval</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/bash</string>
+        <string>/Users/geoff/AI/c-chess/autoeval.sh</string>
+        <string>--run</string>
+    </array>
+
+    <!-- Run every 3600 seconds (1 hour) after the job is loaded -->
+    <key>StartInterval</key>
+    <integer>3600</integer>
+
+    <key>WorkingDirectory</key>
+    <string>/Users/geoff/AI/c-chess</string>
+
+    <key>StandardOutPath</key>
+    <string>/Users/geoff/AI/c-chess/logs/auto_eval_daemon.log</string>
+    <key>StandardErrorPath</key>
+    <string>/Users/geoff/AI/c-chess/logs/auto_eval_daemon.log</string>
+
+    <!-- Do not run immediately on load; wait for first interval -->
+    <key>RunAtLoad</key>
+    <false/>
+</dict>
+</plist>

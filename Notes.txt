@@ -181,4 +181,13 @@ Notes.txt — Running log of modifications, bug fixes, and experiments
     - run_sf_training.py now generates 4 samples per position: original, LR,
       color-flip, and LR+color.  Effective dataset size is 4×.
 
+2026-05-06  Hourly auto-eval via launchd (run_auto_eval.py + autoeval.sh)
+    - Headless match script: ML vs Stockfish, appends W/D/L/win_pct row to
+      logs/auto_eval.csv.  Reads config/run_auto_eval.json (no TUI).
+    - autoeval.sh at project root: --run (called by launchd), --enable (install
+      plist + load job), --disable (unload), --status (check).
+    - com.cchess.autoeval.plist: StartInterval=3600, RunAtLoad=false.
+      Plist installed to ~/Library/LaunchAgents/ by --enable.
+    - Daemon stdout/stderr go to logs/auto_eval_daemon.log.
+
 ================================================================================
