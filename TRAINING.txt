@@ -144,6 +144,41 @@ log_file  opt_path  (latest)  Path to sf_training_*.csv log
 smooth    int       10        Rolling-average window (1 = raw only)
 
 ────────────────────────────────────────────────────────────────────────────────
+python/scripts/run_sf_eval_training.py
+────────────────────────────────────────────────────────────────────────────────
+Train ValueNet using Stockfish-vs-Stockfish games with per-position search scores
+as labels: label = tanh(score_cp / label_scale), from White's POV.
+
+Produces dense, accurate per-position signal vs the noisy game-outcome labels in
+run_sf_training.py.  No ML network is involved in data generation.
+
+sf_elo=0 (unlimited): balanced games, labels cluster near 0 — best label quality
+sf_elo=1320–2000:     messier games, wider label spread — good curriculum start
+
+Monitor label_abs_mean in the log: values near 0 mean the games are too balanced;
+values around 0.3–0.5 indicate good variety.  Use auto_eval (autoeval.sh) to
+track ML strength independently and decide when to bump sf_elo.
+
+Field            Type       Default                              Description
+──────────────── ────────── ──────────────────────────────────── ────────────────
+ckpt             opt_path   models/checkpoints/value_latest.pt  Checkpoint to resume (blank = new)
+sf_elo           int        1600                                 Stockfish ELO for both sides (0=unlimited)
+sf_time_ms       int        50                                   Stockfish ms per move
+games_per_cycle  int        50                                   Games per training cycle
+train_steps      int        200                                  Gradient steps per cycle
+n_cycles         int        -1                                   Total cycles (−1 = run until stopped)
+max_moves        int        200                                  Max plies per game
+batch_size       int        256                                  Training batch size
+lr               float      0.0001                               Learning rate
+n_workers        int        0                                    Parallel workers (0 = auto)
+ckpt_every       int        5                                    Save checkpoint every N cycles
+device           str        (blank)                              cpu / gpu / blank = auto
+book             opt_path   gm2001.bin                           Polyglot opening book (blank = none)
+book_max_ply     int        20                                   Max half-moves to use book
+buffer_cycles    int        10                                   Replay buffer depth in cycles (1 = off)
+label_scale      int        400                                  tanh(score_cp / label_scale) scaling
+
+────────────────────────────────────────────────────────────────────────────────
 python/scripts/run_auto_eval.py  (headless — called by autoeval.sh)
 ────────────────────────────────────────────────────────────────────────────────
 Play a fixed-size match against Stockfish and append one row to logs/auto_eval.csv.

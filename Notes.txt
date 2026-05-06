@@ -181,6 +181,19 @@ Notes.txt — Running log of modifications, bug fixes, and experiments
     - run_sf_training.py now generates 4 samples per position: original, LR,
       color-flip, and LR+color.  Effective dataset size is 4×.
 
+2026-05-06  SF-eval training script (run_sf_eval_training.py)
+    - New training approach: Stockfish plays both sides; per-position search score
+      is used as the label: label = tanh(score_cp / label_scale), White's POV.
+    - Avoids the noisy game-outcome labels of run_sf_training.py (all positions
+      in a game sharing one +1/-1 label).  Each position gets an accurate signal.
+    - Worker: one persistent Stockfish process per worker; captures score from the
+      last "info ... score cp N" line before each "bestmove" reply.
+    - Opening book supported (same as other scripts).
+    - HUD shows |label| mean and std to monitor label diversity.
+    - CSV log: cycle, games, positions, label_abs_mean, label_std, loss, elapsed_s.
+    - run_sf_training.py left intact; both scripts share the same checkpoint format.
+    - Default sf_elo=1600, sf_time_ms=50, games_per_cycle=50.
+
 2026-05-06  Hourly auto-eval via launchd (run_auto_eval.py + autoeval.sh)
     - Headless match script: ML vs Stockfish, appends W/D/L/win_pct row to
       logs/auto_eval.csv.  Reads config/run_auto_eval.json (no TUI).
