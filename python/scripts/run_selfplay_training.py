@@ -203,8 +203,8 @@ def main():
                     pending.add(pool.submit(_play_game, game_idx, max_moves))
                     game_idx += 1
 
-                done = 0
-                while done < n_games:
+                decisive = 0
+                while decisive < n_games:
                     done_futs, pending = wait(pending, return_when=FIRST_COMPLETED)
                     for fut in done_futs:
                         try:
@@ -218,16 +218,17 @@ def main():
                             if   r == "1-0":  wins   += 1
                             elif r == "0-1":  losses += 1
                             else:             draws  += 1
-                            done += 1
-                            samples.extend(collect_game_samples(game))
+                            if r != "1/2-1/2":
+                                decisive += 1
+                                samples.extend(collect_game_samples(game))
 
-                        if done + len(pending) < n_games:
+                        if decisive + len(pending) < n_games:
                             pending.add(pool.submit(_play_game, game_idx, max_moves))
                             game_idx += 1
 
-                        filled = done * 20 // n_games
+                        filled = decisive * 20 // n_games
                         bar    = "█" * filled + "░" * (20 - filled)
-                        print(f"\r  ● Cycle {cycle}  [{bar}] {done}/{n_games}"
+                        print(f"\r  ● Cycle {cycle}  [{bar}] {decisive}/{n_games}"
                               f"  W{wins}/D{draws}/L{losses}", end="", flush=True)
 
             # ── Train ─────────────────────────────────────────────────────────
