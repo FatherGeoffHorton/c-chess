@@ -53,6 +53,26 @@ def augment_color(tensor) -> np.ndarray:
     return r.reshape(1152)
 
 
+def collect_game_samples(game: dict) -> list:
+    """4-way augment all positions from a completed game.
+
+    game["tensors"] — list of raw 1152-float tensors, one per ply
+    game["value"]   — outcome from White's POV (+1/-1/0)
+    Returns list of (871-float feature array, float label) tuples.
+    """
+    samples = []
+    v = np.float32(game["value"])
+    for t_raw in game["tensors"]:
+        t_lr    = augment_lr(t_raw)
+        t_col   = augment_color(t_raw)
+        t_lrcol = augment_lr(t_col)
+        samples.append((compute_features(t_raw).copy(),    v))
+        samples.append((compute_features(t_lr).copy(),     v))
+        samples.append((compute_features(t_col).copy(),   -v))
+        samples.append((compute_features(t_lrcol).copy(), -v))
+    return samples
+
+
 def compute_features(tensor) -> np.ndarray:
     """
     Convert pos.to_tensor() output to the 871-float value feature vector.

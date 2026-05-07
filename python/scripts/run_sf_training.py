@@ -29,9 +29,10 @@ sys.path.insert(0, str(_PROJECT_ROOT))
 sys.path.insert(0, str(_PYTHON_ROOT))
 
 from core.config_tui  import run_config_tui
-from core.ml_vs_sf    import init_worker as _init_worker, play_game as _play_game
-from core.utils       import CONFIG_DIR, LOG_DIR, ensure_dirs, resolve_device
-from training.value_net import save_checkpoint
+from core.ml_vs_sf      import init_worker as _init_worker, play_game as _play_game
+from core.utils         import CONFIG_DIR, LOG_DIR, ensure_dirs, resolve_device
+from training.value_net      import save_checkpoint, train_value_steps
+from training.value_features import collect_game_samples
 
 CONFIG_FILE = CONFIG_DIR / "run_sf_training.json"
 
@@ -127,9 +128,7 @@ def main():
 
     import numpy as np
     import torch
-    import torch.nn.functional as F
 
-    from training.value_features import compute_features, augment_lr, augment_color
     from training.value_net import ValueNet
 
     device        = resolve_device(cfg["device"] or None)
@@ -223,15 +222,7 @@ def main():
                             else:             draws  += 1
                             if r != "1/2-1/2":
                                 decisive += 1
-                                for t_raw in game["tensors"]:
-                                    v       = np.float32(game["value"])
-                                    t_lr    = augment_lr(t_raw)
-                                    t_col   = augment_color(t_raw)
-                                    t_lrcol = augment_lr(t_col)
-                                    samples.append((compute_features(t_raw).copy(),    v))
-                                    samples.append((compute_features(t_lr).copy(),     v))
-                                    samples.append((compute_features(t_col).copy(),   -v))
-                                    samples.append((compute_features(t_lrcol).copy(), -v))
+                                samples.extend(collect_game_samples(game))
 
                         if decisive + len(pending) < n_games:
                             pending.add(pool.submit(_play_game, game_idx, max_moves))
@@ -251,25 +242,7 @@ def main():
                  f"● Cycle {cycle}  training {steps} steps  ({len(all_samples)} samples) …",
                  len(_replay), buffer_cycles)
 
-            loss_avg = float("nan")
-            if len(all_samples) >= batch_size:
-                net.train()
-                total_loss = 0.0
-                feats_np   = np.stack([s[0] for s in all_samples])
-                vals_np    = np.array([s[1] for s in all_samples], dtype=np.float32)
-                n          = len(all_samples)
-                for _ in range(steps):
-                    idx     = np.random.randint(0, n, batch_size)
-                    feats_t = torch.from_numpy(feats_np[idx]).to(device)
-                    vals_t  = torch.from_numpy(vals_np[idx]).to(device)
-                    pred    = net(feats_t).squeeze(-1)
-                    loss    = F.mse_loss(pred, vals_t)
-                    opt.zero_grad()
-                    loss.backward()
-                    opt.step()
-                    total_loss += loss.item()
-                net.eval()
-                loss_avg = total_loss / steps
+            loss_avg = train_value_steps(net, opt, all_samples, steps, batch_size, device)
 
             elapsed = time.time() - t0
 

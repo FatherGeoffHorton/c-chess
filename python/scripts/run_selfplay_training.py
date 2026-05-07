@@ -1,0 +1,285 @@
+#!/usr/bin/env python3
+"""
+run_selfplay_training.py — Train a ValueNet via self-play (ML vs ML).
+
+Each cycle:
+  1. Save current model to a temp .pt file for workers.
+  2. Play games_per_cycle games in parallel (ML vs ML, alternating colours).
+  3. Collect all positions from both sides of every game.
+  4. Fit on game outcomes (MSE, value head only).
+  5. Save checkpoint every ckpt_every cycles.
+
+Run with:  conda run -n AI python python/scripts/run_selfplay_training.py
+"""
+from __future__ import annotations
+
+import csv
+import json
+import math
+import os
+import sys
+import time
+from collections import deque
+from concurrent.futures import ProcessPoolExecutor, wait, FIRST_COMPLETED
+from pathlib import Path
+
+_PROJECT_ROOT = Path(__file__).resolve().parents[2]
+_PYTHON_ROOT  = _PROJECT_ROOT / "python"
+sys.path.insert(0, str(_PROJECT_ROOT))
+sys.path.insert(0, str(_PYTHON_ROOT))
+
+from core.config_tui    import run_config_tui
+from core.ml_selfplay   import init_worker as _init_worker, play_game as _play_game
+from core.utils         import CONFIG_DIR, LOG_DIR, ensure_dirs, resolve_device
+from training.value_net      import save_checkpoint, train_value_steps
+from training.value_features import collect_game_samples
+
+CONFIG_FILE = CONFIG_DIR / "run_selfplay_training.json"
+
+DEFAULTS: dict = {
+    "ckpt":            "models/checkpoints/value_latest.pt",
+    "ab_depth":        3,
+    "games_per_cycle": 20,
+    "train_steps":     200,
+    "n_cycles":        -1,
+    "max_moves":       200,
+    "batch_size":      256,
+    "lr":              0.0001,
+    "n_workers":       0,
+    "ckpt_every":      5,
+    "device":          "",
+    "book":            "gm2001.bin",
+    "book_max_ply":    20,
+    "buffer_cycles":   10,
+}
+
+FIELDS = [
+    ("ckpt",            "Checkpoint to resume  (.pt, blank=new)",     "opt_path"),
+    ("ab_depth",        "ML alpha-beta depth",                        "int"),
+    ("games_per_cycle", "Games per training cycle",                   "int"),
+    ("train_steps",     "Gradient steps per cycle",                   "int"),
+    ("n_cycles",        "Total cycles  (-1 = run until stopped)",     "int"),
+    ("max_moves",       "Max plies per game  (draw cutoff)",          "int"),
+    ("batch_size",      "Training batch size",                        "int"),
+    ("lr",              "Learning rate",                              "float"),
+    ("n_workers",       "Parallel game workers  (0 = auto)",          "int"),
+    ("ckpt_every",      "Save checkpoint every N cycles",             "int"),
+    ("device",          "Device  (cpu / gpu / blank = auto)",         "str"),
+    ("book",            "Opening book  (.bin, blank = none)",         "opt_path"),
+    ("book_max_ply",    "Max plies to use book",                      "int"),
+    ("buffer_cycles",   "Replay buffer depth  (cycles, 1 = off)",    "int"),
+]
+
+# ── HUD ───────────────────────────────────────────────────────────────────────
+
+_history: list[dict] = []
+_HUD_ROWS = 5
+_HUD_W    = 70
+
+
+def _clear() -> None:
+    print("\033[2J\033[H", end="", flush=True)
+
+
+def _hud(cfg: dict, device: str, n_workers: int,
+         t_start: float, log_name: str, status: str,
+         buf_fill: int = 0, buf_depth: int = 1) -> None:
+    sep = "─" * _HUD_W
+    elapsed_min = (time.time() - t_start) / 60
+    buf_s = f"  ·  buf {buf_fill}/{buf_depth}" if buf_depth > 1 else ""
+
+    print(sep)
+    print(f"  Self-play  d={cfg['ab_depth']}"
+          f"  ·  {device}  ·  {n_workers} workers")
+    print(f"  {cfg['games_per_cycle']} games  ·  {cfg['train_steps']} steps"
+          f"  ·  lr {cfg['lr']}{buf_s}  ·  {elapsed_min:.1f} min elapsed")
+    print(f"  {log_name}")
+    print(sep)
+    print(f"  {'Cycle':>5}  {'W':>4} {'D':>4} {'L':>4}  "
+          f"{'Pos':>6}  {'Loss':>8}  {'Time':>6}")
+    print(f"  {'─'*5}  {'─'*4} {'─'*4} {'─'*4}  "
+          f"{'─'*6}  {'─'*8}  {'─'*6}")
+
+    rows = _history[-_HUD_ROWS:]
+    for h in rows:
+        loss_s = f"{h['loss']:.4f}" if not math.isnan(h['loss']) else "      —"
+        print(f"  {h['cycle']:>5}  {h['W']:>4} {h['D']:>4} {h['L']:>4}  "
+              f"{h['positions']:>6}  {loss_s:>8}  {h['elapsed']:>5.1f}s")
+    for _ in range(_HUD_ROWS - len(rows)):
+        print()
+
+    print(sep)
+    print(f"  {status}", end="", flush=True)
+
+
+# ── Main ──────────────────────────────────────────────────────────────────────
+
+def main():
+    ensure_dirs()
+    cfg = dict(DEFAULTS)
+    if CONFIG_FILE.exists():
+        cfg.update(json.loads(CONFIG_FILE.read_text()))
+    cfg = run_config_tui(cfg, FIELDS)
+    CONFIG_FILE.write_text(json.dumps(cfg, indent=2))
+
+    import numpy as np
+    import torch
+
+    from training.value_net import ValueNet
+
+    device        = resolve_device(cfg["device"] or None)
+    n_workers     = int(cfg["n_workers"]) or (os.cpu_count() or 2)
+    n_cycles      = int(cfg["n_cycles"])
+    ckpt_every    = int(cfg["ckpt_every"])
+    steps         = int(cfg["train_steps"])
+    batch_size    = int(cfg["batch_size"])
+    n_games       = int(cfg["games_per_cycle"])
+    buffer_cycles = max(1, int(cfg.get("buffer_cycles", 10)))
+    _replay: deque[list] = deque(maxlen=buffer_cycles)
+
+    ckpt_path = cfg["ckpt"]
+    if ckpt_path and Path(ckpt_path).exists():
+        ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=True)
+        net  = ValueNet(hidden=tuple(ckpt.get("hidden", (512, 256, 128))))
+        net.load_state_dict(ckpt["model"])
+        start_cycle = ckpt.get("cycle", 0)
+    else:
+        net = ValueNet()
+        start_cycle = 0
+
+    net.to(device).eval()
+    opt = torch.optim.Adam(net.parameters(), lr=float(cfg["lr"]))
+
+    log_path = LOG_DIR / f"selfplay_{time.strftime('%Y%m%d_%H%M%S')}.csv"
+    log_cols = ["cycle", "games", "positions", "W", "D", "L", "loss", "elapsed_s"]
+
+    tmp_dir  = _PROJECT_ROOT / "models" / "tmp"
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    tmp_ckpt = str(tmp_dir / "value_current.pt")
+
+    book = cfg.get("book", "")
+    if book and not Path(book).is_absolute():
+        full = _PROJECT_ROOT / book
+        book = str(full) if full.exists() else ""
+
+    cycle   = start_cycle
+    t_total = time.time()
+
+    init_args = (str(_PROJECT_ROOT), tmp_ckpt,
+                 int(cfg["ab_depth"]),
+                 book, int(cfg.get("book_max_ply", 20)))
+
+    _clear()
+    _hud(cfg, device, n_workers, t_total, log_path.name,
+         f"Starting from cycle {start_cycle} …")
+
+    try:
+        while n_cycles < 0 or cycle < start_cycle + n_cycles:
+            t0 = time.time()
+            cycle += 1
+
+            torch.save({"model": net.state_dict(),
+                        "hidden": list(net.hidden),
+                        "cycle": cycle}, tmp_ckpt)
+
+            # ── Play games ────────────────────────────────────────────────────
+            samples: list[tuple] = []
+            wins = draws = losses = 0
+            errors: list[str] = []
+
+            _clear()
+            _hud(cfg, device, n_workers, t_total, log_path.name,
+                 f"● Cycle {cycle}  playing …  0/{n_games}",
+                 len(_replay), buffer_cycles)
+
+            with ProcessPoolExecutor(max_workers=n_workers,
+                                     initializer=_init_worker,
+                                     initargs=init_args) as pool:
+                pending: set = set()
+                game_idx  = 0
+                max_moves = int(cfg["max_moves"])
+
+                for _ in range(min(n_workers, n_games)):
+                    pending.add(pool.submit(_play_game, game_idx, max_moves))
+                    game_idx += 1
+
+                done = 0
+                while done < n_games:
+                    done_futs, pending = wait(pending, return_when=FIRST_COMPLETED)
+                    for fut in done_futs:
+                        try:
+                            game = fut.result()
+                        except Exception as e:
+                            errors.append(str(e)[:60])
+                            game = None
+
+                        if game is not None:
+                            r = game["result"]
+                            if   r == "1-0":  wins   += 1
+                            elif r == "0-1":  losses += 1
+                            else:             draws  += 1
+                            done += 1
+                            samples.extend(collect_game_samples(game))
+
+                        if done + len(pending) < n_games:
+                            pending.add(pool.submit(_play_game, game_idx, max_moves))
+                            game_idx += 1
+
+                        filled = done * 20 // n_games
+                        bar    = "█" * filled + "░" * (20 - filled)
+                        print(f"\r  ● Cycle {cycle}  [{bar}] {done}/{n_games}"
+                              f"  W{wins}/D{draws}/L{losses}", end="", flush=True)
+
+            # ── Train ─────────────────────────────────────────────────────────
+            _replay.append(samples)
+            all_samples = [s for cyc in _replay for s in cyc]
+
+            _clear()
+            _hud(cfg, device, n_workers, t_total, log_path.name,
+                 f"● Cycle {cycle}  training {steps} steps  ({len(all_samples)} samples) …",
+                 len(_replay), buffer_cycles)
+
+            loss_avg = train_value_steps(net, opt, all_samples, steps, batch_size, device)
+
+            elapsed = time.time() - t0
+
+            # ── Checkpoint ────────────────────────────────────────────────────
+            saved_name = ""
+            if cycle % ckpt_every == 0:
+                saved_name = save_checkpoint(net, cycle).name
+
+            # ── Log ───────────────────────────────────────────────────────────
+            with log_path.open("a", newline="") as f:
+                w = csv.DictWriter(f, fieldnames=log_cols)
+                if cycle == start_cycle + 1:
+                    w.writeheader()
+                w.writerow({"cycle": cycle, "games": wins + draws + losses,
+                            "positions": len(samples),
+                            "W": wins, "D": draws, "L": losses,
+                            "loss": f"{loss_avg:.6f}",
+                            "elapsed_s": f"{elapsed:.1f}"})
+
+            _history.append({"cycle": cycle, "W": wins, "D": draws, "L": losses,
+                              "positions": len(samples), "loss": loss_avg,
+                              "elapsed": elapsed})
+
+            status = f"● Cycle {cycle} done"
+            if saved_name:
+                status += f"  → {saved_name}"
+            if errors:
+                status += f"  [{len(errors)} worker error(s)]"
+
+            _clear()
+            _hud(cfg, device, n_workers, t_total, log_path.name, status,
+                 len(_replay), buffer_cycles)
+
+    except KeyboardInterrupt:
+        pass
+
+    save_checkpoint(net, cycle)
+    print(f"\n\n  Done — {cycle} cycles in {(time.time()-t_total)/60:.1f} min")
+    print(f"  Log: {log_path}")
+
+
+if __name__ == "__main__":
+    main()

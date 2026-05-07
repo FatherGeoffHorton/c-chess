@@ -69,6 +69,14 @@ class Trainer:
     load(path)
 
 --------------------------------------------------------------------------------
+Python — python/training/value_features.py  (additions)
+--------------------------------------------------------------------------------
+
+collect_game_samples(game: dict) -> list[tuple[ndarray[871], float]]
+    # 4-way augment all positions from a completed game.
+    # game must have keys: tensors (list of 1152-float), value (float, White POV)
+
+--------------------------------------------------------------------------------
 Python — python/core/ml_vs_sf.py
 --------------------------------------------------------------------------------
 
@@ -93,6 +101,10 @@ class ValueNet(nn.Module):
 save_checkpoint(net: ValueNet, cycle: int) -> Path
     # Saves to CKPT_DIR/value_cycle{N:04d}.pt and copies to value_latest.pt
 
+train_value_steps(net, opt, all_samples: list, steps: int,
+                  batch_size: int, device: str) -> float
+    # Runs `steps` gradient steps (MSE). Returns avg loss, or nan if too few samples.
+
 --------------------------------------------------------------------------------
 Python — python/core/utils.py
 --------------------------------------------------------------------------------
@@ -112,6 +124,18 @@ run_config_tui(cfg: dict, fields: list[tuple[str,str,str]]) -> dict
     # fields: (key, label, type)
     # type: "int"|"float"|"str"|"opt_str"|"opt_path"|"ckpt_path"|"bool"
     # raises SystemExit(0) if user quits
+
+--------------------------------------------------------------------------------
+Python — python/core/ml_selfplay.py
+--------------------------------------------------------------------------------
+
+init_worker(project_root: str, ckpt_path: str, ab_depth: int,
+            book_path: str, book_max_ply: int) -> None
+    # ProcessPoolExecutor initializer; sets up two MLSearchPlayer globals (White/Black)
+
+play_game(game_idx: int, max_moves: int) -> dict
+    # Returns {"tensors": list, "value": float, "result": str, "ml_is_white": bool}
+    # Both sides use the same checkpoint; value is White's POV game outcome.
 
 --------------------------------------------------------------------------------
 Python — python/selfplay/worker.py

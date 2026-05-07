@@ -30,6 +30,35 @@ class ValueNet(nn.Module):
         return self.net(x)  # [B, 1]
 
 
+def train_value_steps(net: "ValueNet", opt, all_samples: list,
+                      steps: int, batch_size: int, device: str) -> float:
+    """Run `steps` gradient steps; return average MSE loss (nan if too few samples)."""
+    import numpy as np
+    import torch.nn.functional as F
+
+    if len(all_samples) < batch_size:
+        return float("nan")
+
+    feats_np = np.stack([s[0] for s in all_samples])
+    vals_np  = np.array([s[1] for s in all_samples], dtype=np.float32)
+    n        = len(all_samples)
+
+    net.train()
+    total_loss = 0.0
+    for _ in range(steps):
+        idx     = np.random.randint(0, n, batch_size)
+        feats_t = torch.from_numpy(feats_np[idx]).to(device)
+        vals_t  = torch.from_numpy(vals_np[idx]).to(device)
+        pred    = net(feats_t).squeeze(-1)
+        loss    = F.mse_loss(pred, vals_t)
+        opt.zero_grad()
+        loss.backward()
+        opt.step()
+        total_loss += loss.item()
+    net.eval()
+    return total_loss / steps
+
+
 def save_checkpoint(net: ValueNet, cycle: int) -> Path:
     """Save to CKPT_DIR/value_cycle{N:04d}.pt and update value_latest.pt."""
     import shutil
