@@ -34,7 +34,8 @@ DEFAULTS: dict = {
     "player_a":    "ml",
     "player_b":    "stockfish",
     "n_games":     10,
-    "ab_depth":    4,
+    "ab_depth_a":  4,
+    "ab_depth_b":  4,
     "sf_elo":      1500,
     "sf_time_ms":  100,
     "ckpt":        "models/checkpoints/value_latest.pt",
@@ -48,7 +49,8 @@ FIELDS = [
     ("player_a",     "Player A  (random / alphabeta / stockfish / ml)", "str"),
     ("player_b",     "Player B  (random / alphabeta / stockfish / ml)", "str"),
     ("n_games",      "Number of games",                                  "int"),
-    ("ab_depth",     "Alpha-beta depth  (also used for ml)",             "int"),
+    ("ab_depth_a",   "Player A depth  (alphabeta / ml)",                 "int"),
+    ("ab_depth_b",   "Player B depth  (alphabeta / ml)",                 "int"),
     ("sf_elo",       "Stockfish ELO  (0 = unlimited)",                   "int"),
     ("sf_time_ms",   "Stockfish ms per move",                            "int"),
     ("ckpt",         "ML ValueNet checkpoint  (.pt)",                    "opt_path"),
@@ -71,8 +73,8 @@ def _init_worker(project_root: str, cfg_json: str) -> None:
     sys.path.insert(0, project_root)
     sys.path.insert(0, str(Path(project_root) / "python"))
     cfg = json.loads(cfg_json)
-    _g_player_a = make_player(cfg["player_a"], cfg)
-    _g_player_b = make_player(cfg["player_b"], cfg)
+    _g_player_a = make_player(cfg["player_a"], cfg, int(cfg["ab_depth_a"]))
+    _g_player_b = make_player(cfg["player_b"], cfg, int(cfg["ab_depth_b"]))
 
 
 def _play_game_worker(game_idx: int) -> dict:
@@ -86,19 +88,19 @@ def _play_game_worker(game_idx: int) -> dict:
 
 # ── Player factory ────────────────────────────────────────────────────────────
 
-def make_player(kind: str, cfg: dict):
+def make_player(kind: str, cfg: dict, depth: int = 4):
     from players import AlphaBetaPlayer, RandomPlayer, StockfishPlayer
 
     kind = kind.strip().lower()
     if kind == "random":
         p = RandomPlayer()
     elif kind == "alphabeta":
-        p = AlphaBetaPlayer(depth=cfg["ab_depth"])
+        p = AlphaBetaPlayer(depth=depth)
     elif kind == "stockfish":
         return StockfishPlayer(elo=cfg["sf_elo"], time_ms=cfg["sf_time_ms"])
     elif kind == "ml":
         from players.ml_search_player import MLSearchPlayer
-        p = MLSearchPlayer(cfg["ckpt"], depth=cfg["ab_depth"])
+        p = MLSearchPlayer(cfg["ckpt"], depth=depth)
     else:
         raise ValueError(f"Unknown player kind: {kind!r}  (use: random / alphabeta / stockfish / ml)")
 
