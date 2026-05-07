@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """
-run_plot_log.py — Plot a training CSV log produced by run_sf_training.py.
+run_plot_log.py — Plot a training CSV log.
 
-Columns used: cycle, W, D, L, loss, elapsed_s
-
-Two-panel figure:
-  Top:    MSE loss over cycles (raw + rolling average)
-  Bottom: ML win-rate over cycles (raw + rolling average)
+Handles two log formats:
+  sf_training_*.csv  — columns: cycle, W, D, L, loss, elapsed_s
+                       plots: MSE loss  +  ML win %
+  sf_eval_*.csv      — columns: cycle, label_abs_mean, label_std, loss, elapsed_s
+                       plots: MSE loss  +  mean |label|
 
 Run with:  conda run -n AI python python/scripts/run_plot_log.py
 """
@@ -28,7 +28,10 @@ CONFIG_FILE = CONFIG_DIR / "run_plot_log.json"
 
 
 def _latest_log() -> str:
-    logs = sorted(LOG_DIR.glob("sf_training_*.csv"), key=lambda p: p.stat().st_mtime)
+    logs = sorted(
+        list(LOG_DIR.glob("sf_training_*.csv")) + list(LOG_DIR.glob("sf_eval_*.csv")),
+        key=lambda p: p.stat().st_mtime,
+    )
     return str(logs[-1]) if logs else ""
 
 
@@ -75,19 +78,24 @@ def main() -> None:
     # ── Load CSV ──────────────────────────────────────────────────────────────
     cycles: list[int]   = []
     losses: list[float] = []
-    winpct: list[float] = []
+    secondary: list[float] = []   # win% or label_abs_mean depending on log type
+    is_eval_log = False
 
     with log_path.open(newline="") as f:
-        for row in csv.DictReader(f):
+        reader = csv.DictReader(f)
+        for row in reader:
             try:
                 c = int(row["cycle"])
                 l = float(row["loss"])
-                w = int(row["W"]); d = int(row["D"]); lo = int(row["L"])
-                total = w + d + lo
-                wp = w / total if total else float("nan")
+                if "W" in row:
+                    w = int(row["W"]); d = int(row["D"]); lo = int(row["L"])
+                    total = w + d + lo
+                    secondary.append(w / total * 100 if total else float("nan"))
+                else:
+                    is_eval_log = True
+                    secondary.append(float(row["label_abs_mean"]))
                 cycles.append(c)
                 losses.append(l)
-                winpct.append(wp * 100)
             except (KeyError, ValueError):
                 continue
 
@@ -96,14 +104,14 @@ def main() -> None:
         return
 
     smooth = max(1, int(cfg["smooth"]))
-    losses_sm = _rolling(losses, smooth)
-    winpct_sm = _rolling(winpct, smooth)
+    losses_sm   = _rolling(losses, smooth)
+    secondary_sm = _rolling(secondary, smooth)
 
     # ── Plot ──────────────────────────────────────────────────────────────────
     fig, ax_loss = plt.subplots(figsize=(10, 5))
     fig.suptitle(log_path.name, fontsize=10, color="#888888")
 
-    ax_win = ax_loss.twinx()
+    ax_right = ax_loss.twinx()
 
     # Loss — left axis (orange)
     ax_loss.plot(cycles, losses, color="#e05a2b", linewidth=1.0, alpha=0.7, linestyle=":")
@@ -113,20 +121,28 @@ def main() -> None:
     ax_loss.tick_params(axis="y", labelcolor="#e05a2b")
     ax_loss.yaxis.set_minor_locator(ticker.AutoMinorLocator())
 
-    # Win % — right axis (blue)
-    ax_win.plot(cycles, winpct, color="#3a8fd1", linewidth=1.0, alpha=0.7, linestyle=":")
-    ax_win.plot(cycles, winpct_sm, color="#3a8fd1", linewidth=2.0,
-                label=f"Win % avg({smooth})")
-    ax_win.axhline(50, color="#3a8fd1", linewidth=0.8, linestyle=":")
-    ax_win.set_ylabel("ML Win %", color="#3a8fd1")
-    ax_win.tick_params(axis="y", labelcolor="#3a8fd1")
-    ax_win.set_ylim(0, 100)
+    # Right axis — win% (blue) or mean |label| (teal)
+    if is_eval_log:
+        r_color = "#2bbd8e"
+        r_label = f"mean |label| avg({smooth})"
+        ax_right.set_ylabel("Mean |Label|", color=r_color)
+        ax_right.set_ylim(0, 1)
+    else:
+        r_color = "#3a8fd1"
+        r_label = f"Win % avg({smooth})"
+        ax_right.axhline(50, color="#3a8fd1", linewidth=0.8, linestyle=":")
+        ax_right.set_ylabel("ML Win %", color=r_color)
+        ax_right.set_ylim(0, 100)
+
+    ax_right.plot(cycles, secondary, color=r_color, linewidth=1.0, alpha=0.7, linestyle=":")
+    ax_right.plot(cycles, secondary_sm, color=r_color, linewidth=2.0, label=r_label)
+    ax_right.tick_params(axis="y", labelcolor=r_color)
 
     ax_loss.set_xlabel("Cycle")
     ax_loss.grid(True, linestyle="--", alpha=0.3)
 
     # Combined legend
-    lines  = ax_loss.get_lines()[1:2] + ax_win.get_lines()[1:2]
+    lines  = ax_loss.get_lines()[1:2] + ax_right.get_lines()[1:2]
     labels = [l.get_label() for l in lines]
     ax_loss.legend(lines, labels, loc="upper right", fontsize=8)
 
