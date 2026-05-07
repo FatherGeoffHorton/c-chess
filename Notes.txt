@@ -203,4 +203,31 @@ Notes.txt — Running log of modifications, bug fixes, and experiments
       Plist installed to ~/Library/LaunchAgents/ by --enable.
     - Daemon stdout/stderr go to logs/auto_eval_daemon.log.
 
+2026-05-06  run_plot_log.py: handles both sf_training and sf_eval logs
+    - _latest_log() now globs both sf_training_*.csv and sf_eval_*.csv (picks newest).
+    - Detects log type by presence of W column; sf_eval logs plot mean |label|
+      on the right axis (teal, 0–1 scale) instead of ML win %.
+
+2026-05-06  Parallelized run_match.py; per-player depth control
+    - Games run in parallel via ProcessPoolExecutor; each worker owns its own
+      player pair initialized via _init_worker / _play_game_worker.
+    - Added n_workers field (0 = auto, capped at n_games).
+    - ab_depth split into ab_depth_a / ab_depth_b for asymmetric depth testing.
+    - Results print as games complete; PGN and CSV sorted by game number on write.
+
+2026-05-07  Self-play training pipeline
+    - Backed up pre-self-play checkpoint: value_preselfplay_cycle2100.pt.
+    - Extracted shared training utilities to eliminate duplication across scripts:
+        training/value_features.py: collect_game_samples(game) — 4-way augmentation
+          loop (original, LR-flip, color-flip, LR+color); used by all training scripts.
+        training/value_net.py: train_value_steps(net, opt, samples, steps,
+          batch_size, device) — the gradient loop; returns avg MSE loss.
+    - core/ml_selfplay.py: ProcessPoolExecutor worker for ML-vs-ML games.
+      Same interface as ml_vs_sf.py.  Both players load the same checkpoint;
+      value = White's POV game outcome (+1/−1/0).
+    - run_selfplay_training.py: new script; all games (including draws, label=0.0)
+      contribute samples.  W/D/L tracks White/draw/Black wins; rough balance
+      indicates the model plays consistently from both sides.
+    - run_sf_training.py refactored to use collect_game_samples and train_value_steps.
+
 ================================================================================

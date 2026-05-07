@@ -25,37 +25,37 @@ Feature vector (871 floats):
 
 Training
 --------
-  Phase 1  Train ValueNet vs Stockfish      run_sf_training.py   (iterative)
-  Phase 2  Raise sf_elo as network improves run_sf_training.py   (repeat)
+  Phase 1  SF-eval imitation (Stockfish both sides)  run_sf_eval_training.py
+  Phase 2  Raise sf_elo as network improves          run_sf_eval_training.py  (repeat)
+  Phase 3  Self-play once competitive with SF ~2100  run_selfplay_training.py
 
 Evaluation (run any time):
   run_elo_estimate.py  — ELO gauntlet vs Stockfish skill levels
   run_match.py         — head-to-head match between two agents
+  autoeval.sh --run    — single headless ML-vs-SF eval, appends to auto_eval.csv
 
 
-Phase 1 — Train from scratch vs Stockfish at a low ELO
--------------------------------------------------------
-Start easy so the network can learn something before facing a stronger opponent.
+Phase 1 — SF-eval imitation from scratch
+-----------------------------------------
+Stockfish plays both sides; each position is labeled with the engine's search
+score: label = tanh(score_cp / label_scale).  Dense, accurate signal.
 
   ckpt             (blank — start from scratch)
-  ab_depth         3         ← depth 3 is fast enough for many parallel workers
-  sf_elo           1320      ← weakest non-trivial level; raise as loss plateaus
-  sf_time_ms       100
-  games_per_cycle  20
+  sf_elo           1600      ← raise as loss plateaus; try 1800, 2000, 2200
+  sf_time_ms       50
+  games_per_cycle  50
   train_steps      200
-  n_cycles         -1        ← run until loss plateaus, then stop or raise sf_elo
-  max_moves        200
-  batch_size       256
-  lr               0.0001
+  label_scale      600       ← tanh compression; target label_abs_mean ~0.35–0.45
+  lr               0.0001    ← drop to ~3e-5 if loss oscillates without falling
   n_workers        0         ← auto
 
-Monitor logs/<timestamp>.csv for:
-  - loss: should fall from ~0.33 (random) toward 0.10–0.15
-  - W/D/L ratio: winning more as training progresses is a good sign
-  Stop and raise sf_elo when loss plateaus for ~20 cycles.
+Monitor logs/sf_eval_*.csv for:
+  - loss: falls from ~0.33 → 0.03–0.05 over hundreds of cycles
+  - label_abs_mean: 0.35–0.45 is healthy; above 0.50 → raise label_scale
+  Stop and raise sf_elo when loss plateaus for ~30 cycles.
 
 Output: models/checkpoints/value_cycle<N>.pt
-        models/checkpoints/value_latest.pt  (updated each checkpoint)
+        models/checkpoints/value_latest.pt
 
 
 Phase 2 — Curriculum: raise Stockfish ELO
@@ -63,9 +63,29 @@ Phase 2 — Curriculum: raise Stockfish ELO
 Resume from the latest checkpoint and increase sf_elo in steps.
 
   ckpt     models/checkpoints/value_latest.pt
-  sf_elo   1500  (then 1800, then 2000, …)
+  sf_elo   1800  (then 2000, 2200, …)
 
-Repeat until loss stops improving or the network plays acceptably.
+Repeat until the network holds its own against SF ~2100.
+
+
+Phase 3 — Self-play
+--------------------
+Once competitive with Stockfish at ~2100, switch to self-play.
+Backup the current checkpoint before switching:
+  cp models/checkpoints/value_latest.pt models/checkpoints/value_preselfplay_<cycle>.pt
+
+  ckpt             models/checkpoints/value_latest.pt
+  ab_depth         3
+  games_per_cycle  20
+  train_steps      200
+  lr               0.00003   ← lower than SF-eval phase; model is now fine-tuning
+  n_workers        0
+
+Monitor logs/selfplay_*.csv for:
+  - loss: should continue falling gradually
+  - W/D/L balance: roughly equal White/Black wins indicates consistent play
+  - auto_eval: watch for regression vs Stockfish; if win% drops, lower lr or
+    revert to SF-eval training for a few hundred cycles to recalibrate.
 
 
 ================================================================================
@@ -102,17 +122,22 @@ buffer_cycles    int        10                                   Replay buffer d
 python/scripts/run_match.py
 ────────────────────────────────────────────────────────────────────────────────
 Run a match between two agents and record results to PGN + CSV.
+Games run in parallel (n_workers); results printed as they complete.
 
-Field       Type       Default            Description
-─────────── ────────── ────────────────── ────────────────────────────────────
-player_a    str        ml                 random | alphabeta | stockfish | ml
-player_b    str        stockfish          random | alphabeta | stockfish | ml
-n_games     int        10                 Number of games
-ab_depth    int        4                  Alpha-beta search depth (all ab/ml players)
-sf_elo      int        1500               Stockfish ELO limit (0 = unlimited)
-sf_time_ms  int        100                Stockfish ms per move
-ckpt        opt_path   (blank)            ML ValueNet checkpoint (.pt)
-pgn_out     str        logs/match.pgn     PGN output path
+Field        Type       Default                              Description
+──────────── ────────── ──────────────────────────────────── ───────────────────────────────────
+player_a     str        ml                                   random | alphabeta | stockfish | ml
+player_b     str        stockfish                            random | alphabeta | stockfish | ml
+n_games      int        10                                   Number of games
+ab_depth_a   int        4                                    Player A search depth
+ab_depth_b   int        4                                    Player B search depth
+sf_elo       int        1500                                 Stockfish ELO limit (0 = unlimited)
+sf_time_ms   int        100                                  Stockfish ms per move
+ckpt         opt_path   models/checkpoints/value_latest.pt   ML ValueNet checkpoint (.pt)
+book         opt_path   gm2001.bin                           Polyglot opening book (blank = none)
+book_max_ply int        20                                   Max half-moves to use book
+pgn_out      str        logs/match.pgn                       PGN output path
+n_workers    int        0                                    Parallel workers (0 = auto)
 
 ────────────────────────────────────────────────────────────────────────────────
 python/scripts/run_elo_estimate.py
@@ -135,13 +160,39 @@ book_max_ply     int        20                                   Max half-moves 
 ────────────────────────────────────────────────────────────────────────────────
 python/scripts/run_plot_log.py
 ────────────────────────────────────────────────────────────────────────────────
-Plot a training CSV log (loss + win-rate over cycles).  Defaults to the
-most-recently-modified sf_training_*.csv in logs/.
+Plot a training CSV log.  Defaults to the most-recently-modified log in logs/.
+Handles both log formats automatically:
+  sf_training_* / selfplay_*  →  loss (left) + ML win % (right)
+  sf_eval_*                   →  loss (left) + mean |label| (right)
 
 Field     Type      Default   Description
 ───────── ────────  ───────── ──────────────────────────────────
-log_file  opt_path  (latest)  Path to sf_training_*.csv log
+log_file  opt_path  (latest)  Path to training CSV log
 smooth    int       10        Rolling-average window (1 = raw only)
+
+────────────────────────────────────────────────────────────────────────────────
+python/scripts/run_selfplay_training.py
+────────────────────────────────────────────────────────────────────────────────
+Train ValueNet via self-play (ML vs ML).  Both sides use the same checkpoint;
+labels are game outcomes (+1/−1/0) from White's POV.  All games contribute
+samples, including draws (label=0.0 is meaningful signal).
+
+Field            Type       Default                              Description
+──────────────── ────────── ──────────────────────────────────── ────────────────
+ckpt             opt_path   models/checkpoints/value_latest.pt  Checkpoint to resume (blank = new)
+ab_depth         int        3                                    ML alpha-beta depth
+games_per_cycle  int        20                                   Games per training cycle
+train_steps      int        200                                  Gradient steps per cycle
+n_cycles         int        -1                                   Total cycles (−1 = run until stopped)
+max_moves        int        200                                  Max plies per game (draw cutoff)
+batch_size       int        256                                  Training batch size
+lr               float      0.0001                               Learning rate
+n_workers        int        0                                    Parallel workers (0 = auto)
+ckpt_every       int        5                                    Save checkpoint every N cycles
+device           str        (blank)                              cpu / gpu / blank = auto
+book             opt_path   gm2001.bin                           Polyglot opening book (blank = none)
+book_max_ply     int        20                                   Max half-moves to use book
+buffer_cycles    int        10                                   Replay buffer depth in cycles (1 = off)
 
 ────────────────────────────────────────────────────────────────────────────────
 python/scripts/run_sf_eval_training.py
