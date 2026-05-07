@@ -230,4 +230,10 @@ Notes.txt — Running log of modifications, bug fixes, and experiments
       indicates the model plays consistently from both sides.
     - run_sf_training.py refactored to use collect_game_samples and train_value_steps.
 
+2026-05-07  Fix run_selfplay_training.py: skip drawn games
+    - Draws from threefold repetition and 50-move rule produce misleading 0.0
+      labels — the network would learn to aim for sterile shuffling.
+    - Loop now runs until n_games decisive results, same as run_sf_training.py.
+      Draws are counted in HUD/CSV but contribute no training samples.
+
 ================================================================================
