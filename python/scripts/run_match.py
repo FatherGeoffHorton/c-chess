@@ -2,22 +2,26 @@
 """
 run_match.py — Run a match between two agents and record the results.
 
-Supported agents: random, alphabeta, stockfish
+Supported agents: random, alphabeta, stockfish, ml
 Colors alternate every game so each player gets equal time as White.
+Games run in parallel across multiple processes.
 """
 from __future__ import annotations
 
 import csv
 import json
 import math
+import os
 import sys
 import time
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from datetime import date
 from pathlib import Path
 
-# Allow `python python/scripts/run_match.py` from project root
-sys.path.insert(0, str(Path(__file__).parent.parent.parent))
-sys.path.insert(0, str(Path(__file__).parent.parent))
+_PROJECT_ROOT = Path(__file__).resolve().parents[2]
+_PYTHON_ROOT  = _PROJECT_ROOT / "python"
+sys.path.insert(0, str(_PROJECT_ROOT))
+sys.path.insert(0, str(_PYTHON_ROOT))
 
 from core.config_tui import run_config_tui
 from core.utils import LOG_DIR, CONFIG_DIR, ensure_dirs
@@ -27,30 +31,58 @@ from core.utils import LOG_DIR, CONFIG_DIR, ensure_dirs
 CONFIG_FILE = CONFIG_DIR / "run_match.json"
 
 DEFAULTS: dict = {
-    "player_a":   "ml",
-    "player_b":   "stockfish",
-    "n_games":    10,
-    "ab_depth":   4,
-    "sf_elo":     1500,
-    "sf_time_ms": 100,
-    "ckpt":          "models/checkpoints/value_latest.pt",
-    "book":          "gm2001.bin",
-    "book_max_ply":  20,
-    "pgn_out":       "logs/match.pgn",
+    "player_a":    "ml",
+    "player_b":    "stockfish",
+    "n_games":     10,
+    "ab_depth":    4,
+    "sf_elo":      1500,
+    "sf_time_ms":  100,
+    "ckpt":        "models/checkpoints/value_latest.pt",
+    "book":        "gm2001.bin",
+    "book_max_ply": 20,
+    "pgn_out":     "logs/match.pgn",
+    "n_workers":   0,
 }
 
 FIELDS = [
-    ("player_a",      "Player A  (random / alphabeta / stockfish / ml)", "str"),
-    ("player_b",      "Player B  (random / alphabeta / stockfish / ml)", "str"),
-    ("n_games",       "Number of games",                                  "int"),
-    ("ab_depth",      "Alpha-beta depth  (also used for ml)",             "int"),
-    ("sf_elo",        "Stockfish ELO  (0 = unlimited)",                   "int"),
-    ("sf_time_ms",    "Stockfish ms per move",                            "int"),
-    ("ckpt",          "ML ValueNet checkpoint  (.pt)",                    "opt_path"),
-    ("book",          "Opening book  (.bin, blank = none)",               "opt_path"),
-    ("book_max_ply",  "Max plies to use book",                            "int"),
-    ("pgn_out",       "PGN output path",                                  "str"),
+    ("player_a",     "Player A  (random / alphabeta / stockfish / ml)", "str"),
+    ("player_b",     "Player B  (random / alphabeta / stockfish / ml)", "str"),
+    ("n_games",      "Number of games",                                  "int"),
+    ("ab_depth",     "Alpha-beta depth  (also used for ml)",             "int"),
+    ("sf_elo",       "Stockfish ELO  (0 = unlimited)",                   "int"),
+    ("sf_time_ms",   "Stockfish ms per move",                            "int"),
+    ("ckpt",         "ML ValueNet checkpoint  (.pt)",                    "opt_path"),
+    ("book",         "Opening book  (.bin, blank = none)",               "opt_path"),
+    ("book_max_ply", "Max plies to use book",                            "int"),
+    ("pgn_out",      "PGN output path",                                  "str"),
+    ("n_workers",    "Parallel workers  (0 = auto)",                     "int"),
 ]
+
+MAX_PLIES = 400
+
+# ── Worker ────────────────────────────────────────────────────────────────────
+
+_g_player_a = None
+_g_player_b = None
+
+
+def _init_worker(project_root: str, cfg_json: str) -> None:
+    global _g_player_a, _g_player_b
+    sys.path.insert(0, project_root)
+    sys.path.insert(0, str(Path(project_root) / "python"))
+    cfg = json.loads(cfg_json)
+    _g_player_a = make_player(cfg["player_a"], cfg)
+    _g_player_b = make_player(cfg["player_b"], cfg)
+
+
+def _play_game_worker(game_idx: int) -> dict:
+    from engine import Position
+    white, black = (_g_player_a, _g_player_b) if game_idx % 2 == 0 else (_g_player_b, _g_player_a)
+    result = play_game(white, black, Position)
+    result["game_idx"]   = game_idx
+    result["a_is_white"] = (game_idx % 2 == 0)
+    return result
+
 
 # ── Player factory ────────────────────────────────────────────────────────────
 
@@ -77,13 +109,7 @@ def make_player(kind: str, cfg: dict):
 
 # ── Game runner ───────────────────────────────────────────────────────────────
 
-MAX_PLIES = 400   # ~200 full moves; claim draw if exceeded
-
 def play_game(white, black, pos_cls) -> dict:
-    """
-    Play one game. Returns a dict with keys:
-      white, black, result ("1-0" / "0-1" / "1/2-1/2"), moves_san, plies, duration_s
-    """
     pos = pos_cls()
     white.new_game()
     black.new_game()
@@ -102,11 +128,10 @@ def play_game(white, black, pos_cls) -> dict:
         moves_san.append(san)
         ply += 1
 
-    # Determine result
     if pos.is_terminal():
         r = pos.result()
         if math.isnan(r):
-            result = "1/2-1/2"       # shouldn't happen, but be safe
+            result = "1/2-1/2"
         elif r > 0:
             result = "1-0"
         elif r < 0:
@@ -114,7 +139,7 @@ def play_game(white, black, pos_cls) -> dict:
         else:
             result = "1/2-1/2"
     else:
-        result = "1/2-1/2"           # exceeded move limit
+        result = "1/2-1/2"
 
     return {
         "white":      white.name,
@@ -146,7 +171,6 @@ def game_to_pgn(game: dict, game_num: int) -> str:
         tokens.append(san)
     tokens.append(game["result"])
 
-    # Wrap at ~80 chars
     line, pgn_lines = "", []
     for tok in tokens:
         if line and len(line) + 1 + len(tok) > 79:
@@ -164,85 +188,92 @@ def game_to_pgn(game: dict, game_num: int) -> str:
 # ── Match runner ──────────────────────────────────────────────────────────────
 
 def run_match(cfg: dict) -> None:
-    from engine import Position
-
-    player_a = make_player(cfg["player_a"], cfg)
-    player_b = make_player(cfg["player_b"], cfg)
+    n         = int(cfg["n_games"])
+    n_workers = int(cfg.get("n_workers", 0)) or min(os.cpu_count() or 2, n)
+    n_workers = min(n_workers, n)
 
     pgn_path = Path(cfg["pgn_out"])
     pgn_path.parent.mkdir(parents=True, exist_ok=True)
-
     csv_path = LOG_DIR / f"match_{time.strftime('%Y%m%d_%H%M%S')}.csv"
-    csv_path.parent.mkdir(parents=True, exist_ok=True)
 
-    n = cfg["n_games"]
+    # Resolve relative paths before passing to workers
+    cfg_w = dict(cfg)
+    for key in ("ckpt", "book"):
+        val = cfg_w.get(key, "")
+        if val and not Path(val).is_absolute():
+            full = _PROJECT_ROOT / val
+            cfg_w[key] = str(full) if full.exists() else ("" if key == "book" else val)
+
+    W = 72
+    print(f"\n{'─'*W}")
+    print(f"  {cfg['player_a']}  vs  {cfg['player_b']}  ·  {n} games  ·  {n_workers} workers")
+    print(f"{'─'*W}")
+    print(f"  {'#':>4}  {'White':<26} {'Black':<26} {'Result':<8}  {'Plies':>5}  {'Time':>6}")
+    print(f"{'─'*W}")
+
     wins_a = draws = wins_b = 0
-
-    print(f"\n{'─'*69}")
-    print(f"  {player_a.name}  vs  {player_b.name}")
-    print(f"  {n} games  ·  alternating colors")
-    print(f"{'─'*69}")
-    print(f"  {'Game':>4}  {'White':<28} {'Black':<28} {'Result':<8}  {'Plies':>5}  {'Time':>7}  {'Score A':>8}")
-    print(f"{'─'*69}")
-
-    csv_rows: list[dict] = []
-    pgn_text = ""
+    results:  dict[int, dict] = {}
+    csv_rows: list[dict]      = []
+    name_a = name_b = ""
 
     try:
-        for g in range(n):
-            # Alternate colors
-            if g % 2 == 0:
-                white, black = player_a, player_b
-            else:
-                white, black = player_b, player_a
+        with ProcessPoolExecutor(max_workers=n_workers,
+                                 initializer=_init_worker,
+                                 initargs=(str(_PROJECT_ROOT), json.dumps(cfg_w))) as pool:
+            futs = {pool.submit(_play_game_worker, i): i for i in range(n)}
+            for fut in as_completed(futs):
+                try:
+                    game = fut.result()
+                except Exception as e:
+                    print(f"  [worker error: {e}]", flush=True)
+                    continue
 
-            game = play_game(white, black, Position)
-            result = game["result"]
+                game_idx   = game["game_idx"]
+                a_is_white = game["a_is_white"]
+                result     = game["result"]
+                results[game_idx] = game
 
-            # Score from A's perspective
-            if result == "1-0":
-                score_a = 1.0 if white is player_a else 0.0
-            elif result == "0-1":
-                score_a = 0.0 if white is player_a else 1.0
-            else:
-                score_a = 0.5
+                if not name_a:
+                    name_a = game["white"] if a_is_white else game["black"]
+                    name_b = game["black"] if a_is_white else game["white"]
 
-            if score_a == 1.0:
-                wins_a += 1
-            elif score_a == 0.0:
-                wins_b += 1
-            else:
-                draws += 1
+                if result == "1-0":
+                    score_a = 1.0 if a_is_white else 0.0
+                elif result == "0-1":
+                    score_a = 0.0 if a_is_white else 1.0
+                else:
+                    score_a = 0.5
 
-            total = wins_a + draws + wins_b
-            pts_a = wins_a + 0.5 * draws
-            score_str = f"{pts_a:.1f}/{total}"
+                if   score_a == 1.0: wins_a += 1
+                elif score_a == 0.0: wins_b += 1
+                else:                draws  += 1
 
-            elapsed = game["duration_s"]
-            time_str = f"{elapsed:.1f}s" if elapsed < 60 else f"{int(elapsed)//60}m{int(elapsed)%60:02d}s"
-            print(f"  {g+1:>4}  {white.name:<28} {black.name:<28} {result:<8}  "
-                  f"{game['plies']:>5}  {time_str:>7}  {score_str:>8}")
+                elapsed  = game["duration_s"]
+                time_str = f"{elapsed:.1f}s" if elapsed < 60 else f"{int(elapsed)//60}m{int(elapsed)%60:02d}s"
+                print(f"  {game_idx+1:>4}  {game['white']:<26} {game['black']:<26} {result:<8}  "
+                      f"{game['plies']:>5}  {time_str:>6}", flush=True)
 
-            pgn_text += game_to_pgn(game, g + 1)
+                csv_rows.append({
+                    "game":       game_idx + 1,
+                    "white":      game["white"],
+                    "black":      game["black"],
+                    "result":     result,
+                    "score_a":    score_a,
+                    "plies":      game["plies"],
+                    "duration_s": f"{game['duration_s']:.2f}",
+                })
 
-            csv_rows.append({
-                "game":       g + 1,
-                "white":      game["white"],
-                "black":      game["black"],
-                "result":     result,
-                "score_a":    score_a,
-                "plies":      game["plies"],
-                "duration_s": f"{game['duration_s']:.2f}",
-            })
+    except KeyboardInterrupt:
+        print("\n  Interrupted.")
 
-    finally:
-        player_a.close()
-        player_b.close()
-
-    # Write PGN
+    # Write PGN in game order
+    pgn_text = ""
+    for i in sorted(results):
+        pgn_text += game_to_pgn(results[i], i + 1)
     pgn_path.write_text(pgn_text)
 
-    # Write CSV
+    # Write CSV sorted by game number
+    csv_rows.sort(key=lambda r: r["game"])
     if csv_rows:
         with csv_path.open("w", newline="") as f:
             writer = csv.DictWriter(f, fieldnames=list(csv_rows[0].keys()))
@@ -251,8 +282,10 @@ def run_match(cfg: dict) -> None:
 
     total = wins_a + draws + wins_b
     pts_a = wins_a + 0.5 * draws
-    print(f"{'─'*69}")
-    print(f"  Final:  {player_a.name} {pts_a:.1f} — {total - pts_a:.1f} {player_b.name}")
+    na = name_a or cfg["player_a"]
+    nb = name_b or cfg["player_b"]
+    print(f"{'─'*W}")
+    print(f"  Final:  {na} {pts_a:.1f} — {total - pts_a:.1f} {nb}")
     print(f"  W/D/L for A:  {wins_a}/{draws}/{wins_b}")
     print(f"  PGN → {pgn_path}")
     print(f"  CSV → {csv_path}")
