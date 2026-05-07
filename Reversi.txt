@@ -1,0 +1,282 @@
+================================================================================
+Reversi.txt — Design outline for a Reversi (Othello) ML player
+================================================================================
+Same architecture as c-chess: C++/Python hybrid, ValueNet + alpha-beta,
+Edax imitation training → self-play.
+
+================================================================================
+1. KEY DIFFERENCES FROM CHESS
+================================================================================
+
+Simpler in most ways:
+  - Board: 8×8, two bitboards (one per color).  No piece types — all discs identical.
+  - Moves: place a disc that flips ≥1 opponent disc.  ~10 legal moves average vs ~35.
+  - Pass: if a player has no legal moves they must pass; game ends when both pass.
+  - Terminal: board full, or both players pass consecutively.
+  - Result: more discs wins.  32–32 is a draw (rare).
+  - Maximum 60 plies (4 discs placed at start).  Games are short.
+  - No repetition: every move adds a disc; position never repeats.
+  - No draws from move limits or 50-move rule.
+  - No endgame/midgame split needed (game is too short; a single network suffices).
+  - No opening book required (optional).
+  - No external library for move generation — write engine from scratch (it's small).
+
+Reference engine: Edax (https://github.com/abulmo/edax-reversi)
+  - Strongest open-source Othello engine; analogous to Stockfish.
+  - CLI interface; supports level limiting and position evaluation.
+  - Evaluation unit: discs — expected final disc difference under perfect play.
+    Range ≈ −32 to +32 from mid-game; ±64 at the limit.
+  - label = tanh(score_discs / label_scale), label_scale ≈ 12
+    (so ±12 discs → ±0.76; ±6 discs → ±0.46).
+
+================================================================================
+2. C++ ENGINE  (cpp_reversi/)
+================================================================================
+
+Board representation
+--------------------
+  uint64_t black_bb, white_bb;   // one bit per square (a1=bit0, h8=bit63)
+
+  Position()                     // start position (4 center discs placed)
+  Position(black_bb, white_bb, side_to_move)
+  legal_moves() -> uint64_t      // bitmask of valid placement squares
+  make_move(sq: int) -> void     // place disc, flip captured discs, switch STM
+  unmake_move() -> void          // restore previous state (store flip mask on stack)
+  is_terminal() -> bool          // board full, or both sides have no moves
+  result() -> float              // +1.0 black wins, −1.0 white wins, 0.0 draw, NaN ongoing
+  to_tensor() -> list[float]     // feature vector (see section 3)
+  hash() -> uint64_t             // Zobrist hash (for transposition table)
+
+Move generation
+---------------
+  Standard bitboard technique: for each direction (8 directions), shift opponent
+  discs along the ray until an empty square or own disc terminates it.  A single
+  64-bit flood-fill per direction; entire legal_moves() in ~8 shifts.
+
+  Pass handling: if legal_moves() == 0, make_move(PASS) switches side to move
+  without placing a disc.  Two consecutive passes → terminal.
+
+Evaluation heuristic (for search before ML is ready)
+------------------------------------------------------
+  Disc difference is a poor early-game heuristic (low disc count is often better
+  mid-game).  A simple but strong positional heuristic:
+    score = corner_weight * corner_diff
+          + edge_weight   * edge_diff
+          + mobility_weight * mobility_diff
+          + disc_weight   * disc_diff   (low weight early, high weight near terminal)
+
+  Corner weight ≈ 800cp equivalent; edge ≈ 200; disc ≈ 10 mid-game, 100 end-game.
+
+Zobrist hashing
+---------------
+  64 × 2 random 64-bit values (one per square per color), XOR-accumulated.
+  Used for transposition table only; no repetition detection needed.
+
+Python bindings (pybind11)
+--------------------------
+  Identical pattern to chess:
+    Position, Position.legal_moves(), make_move(), unmake_move(),
+    is_terminal(), result(), to_tensor(), hash()
+  Plus:
+    side_to_move() -> int        // 0=black, 1=white
+    disc_count() -> (int, int)   // (black, white)
+
+Build
+-----
+  No external library needed (unlike Disservin for chess).
+  pybind11 v2.12.0 via FetchContent.
+  conda run -n AI cmake -B build ...   (same pattern as chess)
+
+================================================================================
+3. FEATURE EXTRACTION
+================================================================================
+
+6 planes × 64 squares = 384 floats.
+
+  Plane 0:  My discs           (1.0 where side-to-move has a disc)
+  Plane 1:  Opponent discs     (1.0 where opponent has a disc)
+  Plane 2:  My legal moves     (1.0 on squares I can legally play)
+  Plane 3:  Opponent legal moves
+  Plane 4:  Stable discs — mine    (discs that can never be flipped)
+  Plane 5:  Stable discs — theirs
+
+Stability (plane 4/5) is expensive to compute exactly; approximate with:
+  corners always stable; edge discs stable if anchored to a stable corner;
+  interior disc stable if all four axes are filled end-to-end.
+
+Scalar features appended (8 floats):
+  [384]     Side to move           (1.0=black, 0.0=white)
+  [385]     Normalised ply         (ply / 60.0)
+  [386:392] Thermometer: disc diff (6 bits, step=4, range −12..+12)
+
+FEATURE_SIZE = 392
+
+Data augmentation: Othello has 8-fold symmetry (4 rotations × 2 reflections).
+  Each game position yields 8 training samples.
+  Augmentation operates on the raw 384-float planes before computing scalar
+  features (same pattern as chess LR/color-flip augmentation).
+
+================================================================================
+4. VALUE NETWORK  (python/training/value_net.py — shared or new file)
+================================================================================
+
+ValueNet(hidden=(256, 128, 64))   # smaller than chess (392 inputs vs 871)
+  Linear(392, 256) → ReLU
+  Linear(256, 128) → ReLU
+  Linear(128, 64)  → ReLU
+  Linear(64, 1)    → Tanh
+
+Output: scalar in [−1, 1], side-to-move's perspective.
+Checkpoint format: same as chess (model + hidden + cycle).
+
+================================================================================
+5. SEARCH
+================================================================================
+
+Alpha-beta with iterative deepening, same structure as chess:
+  - Transposition table (Zobrist-keyed)
+  - Move ordering: fixed positional priority table
+      corners (a1 h1 a8 h8) > edges > X-squares last (b2 g2 b7 g7 penalized)
+      followed by: TT move > stable-disc captures > mobility
+  - No quiescence search (all moves are "captures"; no horizon effect)
+  - NMP less applicable (passing is built into the rules); skip
+  - LMR can be applied to lower-priority moves
+  - Aspiration windows at depth ≥ 3 (same ±25-disc window)
+
+set_leaf_eval / clear_leaf_eval callback, same as chess.
+MLSearchPlayer loads .pt, registers eval callback, runs search.
+
+Aspiration window: ±3 discs when ML eval is active (tighter than chess
+because disc-scale scores have much smaller variance than centipawns).
+
+================================================================================
+6. TRAINING PIPELINE
+================================================================================
+
+Scripts mirror the chess scripts exactly:
+
+  run_edax_eval_training.py   Edax plays both sides; per-position score labels
+                              (analogous to run_sf_eval_training.py)
+  run_selfplay_training.py    ML vs ML; game outcome labels
+  run_match.py                Two-agent match with PGN + CSV output
+  run_elo_estimate.py         Gauntlet vs Edax at fixed levels
+  run_auto_eval.py            Headless periodic eval; appends to auto_eval.csv
+  run_plot_log.py             Plot training CSV logs
+
+Edax subprocess interface
+--------------------------
+  Edax speaks a simple line-based protocol.  For position evaluation:
+    setboard <move_sequence>
+    level <N>           ← search depth / time
+    go                  ← returns bestmove and eval in discs
+
+  Capture the eval from the output line, same pattern as Stockfish score cp.
+
+Training phases
+---------------
+  Phase 1  Edax imitation, level 5–10     run_edax_eval_training.py
+  Phase 2  Raise Edax level as network improves
+  Phase 3  Self-play once competitive at Edax level ~15–18
+
+  label_scale: start at 12.
+  Monitor label_abs_mean: target 0.35–0.45.
+  Lower lr (e.g. 3e-5) if loss oscillates without falling.
+
+Data collection
+---------------
+  Same ProcessPoolExecutor pattern: one game per worker process.
+  Each worker owns its own Edax subprocess (no shared state).
+  8-way board symmetry augmentation: 8 samples per position.
+  Decisive games only contribute samples (draws discarded — Othello draws
+  are rare but arise from both players forcing 32–32, not from stagnation).
+
+  NOTE: 32–32 draws are genuine in Othello (unlike chess move-limit draws),
+  so the draw-discard rule should be revisited once draws become common.
+  At low Edax levels they are rare enough to safely discard.
+
+================================================================================
+7. EVALUATION
+================================================================================
+
+ELO analogue: Edax levels are well-characterised by win rate.
+  Edax level 1  ≈ 1200 Elo human
+  Edax level 5  ≈ 1800
+  Edax level 10 ≈ 2200
+  Edax level 20 ≈ near-perfect play
+
+run_elo_estimate.py gauntlet: test at Edax levels 1, 3, 5, 8, 10, 12, 15.
+run_auto_eval.py: hourly match vs Edax level 5 (adjustable).
+
+================================================================================
+8. FILE LAYOUT
+================================================================================
+
+reversi/
+├── cpp_reversi/
+│   ├── include/engine/
+│   │   ├── position.hpp       board, make/unmake, terminal, hash
+│   │   ├── movegen.hpp        bitboard legal-move generation
+│   │   ├── eval.hpp           positional heuristic
+│   │   ├── search.hpp         alpha-beta, TT, move ordering
+│   │   └── features.hpp       to_tensor(), augmentation helpers
+│   ├── src/
+│   │   ├── position.cpp
+│   │   ├── eval.cpp
+│   │   ├── search.cpp
+│   │   └── bindings.cpp
+│   ├── tests/
+│   └── CMakeLists.txt
+│
+├── python/
+│   ├── core/
+│   │   ├── utils.py           paths, device resolution
+│   │   ├── config_tui.py      Textual TUI (reuse from chess)
+│   │   ├── ml_selfplay.py     ML-vs-ML worker
+│   │   └── ml_vs_edax.py      ML-vs-Edax worker (analogous to ml_vs_sf.py)
+│   ├── engine/                pybind11 wrapper package
+│   ├── training/
+│   │   ├── value_net.py       ValueNet, save_checkpoint, train_value_steps
+│   │   └── value_features.py  compute_features, augmentations, collect_game_samples
+│   ├── players/
+│   │   ├── base.py
+│   │   ├── random_player.py
+│   │   ├── alphabeta_player.py
+│   │   ├── edax_player.py     (analogous to StockfishPlayer)
+│   │   └── ml_search_player.py
+│   └── scripts/
+│       ├── run_edax_eval_training.py
+│       ├── run_selfplay_training.py
+│       ├── run_match.py
+│       ├── run_elo_estimate.py
+│       ├── run_auto_eval.py
+│       └── run_plot_log.py
+│
+├── models/checkpoints/
+├── logs/
+├── config/
+├── Notes.txt
+├── TRAINING.txt
+└── interfaces.txt
+
+================================================================================
+9. WHAT CAN BE REUSED FROM c-chess
+================================================================================
+
+Direct reuse (copy + minor edits):
+  python/core/config_tui.py       identical
+  python/core/utils.py            identical
+  python/training/value_net.py    ValueNet hidden size differs; rest identical
+  python/training/value_features.py  rewrite compute_features; augmentation
+                                      helpers can be adapted (8-fold instead of 4)
+  python/core/ml_selfplay.py      identical pattern
+  python/scripts/run_selfplay_training.py  identical except log filename
+  python/scripts/run_match.py     identical
+  python/scripts/run_plot_log.py  identical
+
+Write from scratch:
+  cpp_reversi/                    all C++ (no Disservin equivalent)
+  python/players/edax_player.py   Edax UCI is different from Stockfish
+  python/core/ml_vs_edax.py       same pattern, different subprocess protocol
+  python/scripts/run_edax_eval_training.py  same pattern, Edax score capture
+
+================================================================================
