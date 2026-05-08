@@ -88,23 +88,24 @@ def _collect_worker(args: tuple) -> list[tuple]:
         set_leaf_eval(_leaf_eval)
 
     data: list[tuple] = []
-    for _ in range(n_games):
-        pos = Position()
-        ply = 0
-        while not pos.is_terminal() and ply < MAX_PLIES:
-            tensor        = pos.to_tensor()
-            white_to_move = pos.fen().split()[1] == 'w'
-            move, score_white, _, _ = pos.search(depth, 0)
-            if not move:
-                break
-            score_stm = score_white if white_to_move else -score_white
-            target    = float(_math.tanh(score_stm / 600.0))
-            data.append((compute_features(tensor).copy(), target))
-            pos.make_move(move)
-            ply += 1
-
-    if teacher_ckpt:
-        clear_leaf_eval()
+    try:
+        for _ in range(n_games):
+            pos = Position()
+            ply = 0
+            while not pos.is_terminal() and ply < MAX_PLIES:
+                tensor        = pos.to_tensor()
+                white_to_move = pos.fen().split()[1] == 'w'
+                move, score_white, _, _ = pos.search(depth, 0)
+                if not move:
+                    break
+                score_stm = score_white if white_to_move else -score_white
+                target    = float(_math.tanh(score_stm / 600.0))
+                data.append((compute_features(tensor).copy(), target))
+                pos.make_move(move)
+                ply += 1
+    finally:
+        if teacher_ckpt:
+            clear_leaf_eval()
     return data
 
 
@@ -199,51 +200,57 @@ def run_training(cfg: dict) -> None:
     csv_rows: list[dict] = []
     step = start_step
 
-    for it in range(n_iters):
-        t0   = time.time()
-        data = collect_data(n_games, depth, n_workers, teacher_ckpt)
-        loss = train_epoch(net, optimizer, data, batch_size, device)
+    try:
+        for it in range(n_iters):
+            t0   = time.time()
+            data = collect_data(n_games, depth, n_workers, teacher_ckpt)
+            loss = train_epoch(net, optimizer, data, batch_size, device)
 
-        step    += 1
-        elapsed  = time.time() - t0
-        t_str    = (f"{elapsed:.1f}s" if elapsed < 60
-                    else f"{int(elapsed) // 60}m{int(elapsed) % 60:02d}s")
-        is_last  = (it + 1 == n_iters)
+            step    += 1
+            elapsed  = time.time() - t0
+            t_str    = (f"{elapsed:.1f}s" if elapsed < 60
+                        else f"{int(elapsed) // 60}m{int(elapsed) % 60:02d}s")
+            is_last  = (it + 1 == n_iters)
 
-        if step % ckpt_every == 0 or is_last:
-            ckpt_out = CKPT_DIR / f"imitation_{step:06d}.pt"
-            import torch as _torch
-            _torch.save({"model": net.state_dict(),
-                         "hidden": list(net.hidden),
-                         "cycle": step}, ckpt_out)
-            latest = CKPT_DIR / "imitation_latest.pt"
-            try:
-                latest.unlink(missing_ok=True)
-                latest.symlink_to(ckpt_out.resolve())
-            except OSError:
-                shutil.copy2(ckpt_out, latest)
-            ckpt_name = ckpt_out.name
-        else:
-            ckpt_name = ""
+            if step % ckpt_every == 0 or is_last:
+                ckpt_out = CKPT_DIR / f"imitation_{step:06d}.pt"
+                import torch as _torch
+                _torch.save({"model": net.state_dict(),
+                             "hidden": list(net.hidden),
+                             "cycle": step}, ckpt_out)
+                latest = CKPT_DIR / "imitation_latest.pt"
+                try:
+                    latest.unlink(missing_ok=True)
+                    latest.symlink_to(ckpt_out.resolve())
+                except OSError:
+                    shutil.copy2(ckpt_out, latest)
+                ckpt_name = ckpt_out.name
+            else:
+                ckpt_name = ""
 
-        print(f"  {step:>4}  {len(data):>8}  {loss:>10.6f}  {t_str:>8}  {ckpt_name}",
-              flush=True)
-        csv_rows.append({
-            "iter":       step,
-            "n_samples":  len(data),
-            "train_loss": f"{loss:.6f}",
-            "elapsed_s":  f"{elapsed:.1f}",
-            "ckpt":       ckpt_name,
-        })
+            print(f"  {step:>4}  {len(data):>8}  {loss:>10.6f}  {t_str:>8}  {ckpt_name}",
+                  flush=True)
+            csv_rows.append({
+                "iter":       step,
+                "n_samples":  len(data),
+                "train_loss": f"{loss:.6f}",
+                "elapsed_s":  f"{elapsed:.1f}",
+                "ckpt":       ckpt_name,
+            })
+    except KeyboardInterrupt:
+        print(f"\n  Interrupted at step {step}.")
 
     print(f"{'─' * W}")
     print(f"  CSV → {csv_path}")
-    print(f"  Latest → {CKPT_DIR / 'imitation_latest.pt'}\n")
+    if (CKPT_DIR / "imitation_latest.pt").exists():
+        print(f"  Latest → {CKPT_DIR / 'imitation_latest.pt'}")
+    print()
 
-    with csv_path.open("w", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=list(csv_rows[0].keys()))
-        writer.writeheader()
-        writer.writerows(csv_rows)
+    if csv_rows:
+        with csv_path.open("w", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=list(csv_rows[0].keys()))
+            writer.writeheader()
+            writer.writerows(csv_rows)
 
 
 # ── Entry point ───────────────────────────────────────────────────────────────
