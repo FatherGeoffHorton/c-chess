@@ -112,6 +112,9 @@ class ValueNet(nn.Module):
     forward(x: Tensor[B, 871]) -> Tensor[B, 1]   # tanh-squashed, White's POV
     hidden: tuple[int, ...]
 
+load_checkpoint(path: str | Path, device: str) -> tuple[ValueNet, int]
+    # Load checkpoint; return (net, cycle). Net is in eval mode.
+
 save_checkpoint(net: ValueNet, cycle: int) -> Path
     # Saves to CKPT_DIR/value_cycle{N:04d}.pt and copies to value_latest.pt
 

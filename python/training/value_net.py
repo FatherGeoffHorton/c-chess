@@ -59,6 +59,15 @@ def train_value_steps(net: "ValueNet", opt, all_samples: list,
     return total_loss / steps
 
 
+def load_checkpoint(path: "str | Path", device: str) -> "tuple[ValueNet, int]":
+    """Load a ValueNet checkpoint; return (net, cycle)."""
+    data = torch.load(path, map_location=device, weights_only=True)
+    net  = ValueNet(hidden=tuple(data.get("hidden", (512, 256, 128)))).to(device)
+    net.load_state_dict(data["model"])
+    net.eval()
+    return net, int(data.get("cycle", 0))
+
+
 def save_checkpoint(net: ValueNet, cycle: int) -> Path:
     """Save to CKPT_DIR/value_cycle{N:04d}.pt and update value_latest.pt."""
     import shutil

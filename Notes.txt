@@ -245,6 +245,21 @@ Notes.txt — Running log of modifications, bug fixes, and experiments
     - All positions pre-computed as FEN strings so ←/→ navigation is instant.
     - Controls: ← h (prev), → l Space (next), g (game list), q (quit).
 
+2026-05-08  Add iterative distillation: run_imitation_train.py + run_distill.py
+    - Ported from ~/AI/Reversi2 where the same approach solved self-play decay.
+    - Core idea: label each position with tanh(search_score_stm / 600), the
+      depth-N alpha-beta value from the STM perspective, not the game outcome.
+      Dense, accurate per-position signal; no MCTS required.
+    - run_imitation_train.py: one training run.  Collects n_games of self-play
+      at AB depth D (using teacher_ckpt as leaf eval, or raw heuristic if blank),
+      labels every position with the search score, trains one epoch per iteration.
+      Saves imitation_NNNNNN.pt / imitation_latest.pt (ckpt_every or last iter).
+    - run_distill.py: automates multiple rounds.  Each round's student becomes
+      the next round's teacher.  Output: distill_r01.pt … distill_rNN.pt.
+    - value_net.py: added load_checkpoint(path, device) -> (ValueNet, int).
+    - Label scale 600 is the inverse of search.cpp's atanh(x)*600 conversion.
+    - interfaces.txt, TRAINING.txt updated.
+
 2026-05-08  Finish refactoring run_sf_eval_training.py; add run_auto_curriculum.py
     - run_sf_eval_training.py: replaced inline augmentation loop with
       collect_sf_eval_samples(game) and replaced inline training loop with

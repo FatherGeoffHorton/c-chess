@@ -1,0 +1,262 @@
+#!/usr/bin/env python3
+"""
+run_imitation_train.py — Imitation-train ValueNet on ML-guided alpha-beta self-play.
+
+Each iteration:
+  1. Collect n_games of self-play: at every position, run depth-N search
+     (leaf eval = teacher net, or raw C++ heuristic if no teacher) and record
+     (features, tanh(score_stm / 600)) as the training target.
+  2. Train ValueNet for one epoch on all collected (feature, target) pairs.
+  3. Save checkpoint every ckpt_every iterations and always after the last.
+
+Run with:  conda run -n AI python python/scripts/run_imitation_train.py
+"""
+from __future__ import annotations
+
+import csv
+import json
+import math
+import os
+import shutil
+import sys
+import time
+from concurrent.futures import ProcessPoolExecutor, as_completed
+from pathlib import Path
+
+_PROJECT_ROOT = Path(__file__).resolve().parents[2]
+_PYTHON_ROOT  = _PROJECT_ROOT / "python"
+sys.path.insert(0, str(_PROJECT_ROOT))
+sys.path.insert(0, str(_PYTHON_ROOT))
+
+from core.config_tui import run_config_tui
+from core.utils import LOG_DIR, CKPT_DIR, CONFIG_DIR, resolve_device, ensure_dirs
+
+CONFIG_FILE = CONFIG_DIR / "run_imitation_train.json"
+MAX_PLIES   = 200
+
+DEFAULTS: dict = {
+    "depth":        4,
+    "n_games":      100,
+    "n_iters":      20,
+    "ckpt_every":   10,
+    "batch_size":   512,
+    "lr":           1e-3,
+    "n_workers":    0,
+    "device":       "",
+    "ckpt":         "",
+    "teacher_ckpt": "",
+}
+
+FIELDS = [
+    ("depth",        "AB search depth for data generation",         "int"),
+    ("n_games",      "Games per iteration",                         "int"),
+    ("n_iters",      "Training iterations",                         "int"),
+    ("ckpt_every",   "Save checkpoint every N iters",               "int"),
+    ("batch_size",   "Mini-batch size",                             "int"),
+    ("lr",           "Learning rate",                               "float"),
+    ("n_workers",    "Parallel workers  (0 = auto)",                "int"),
+    ("device",       "Device  (blank=auto, cpu, gpu)",              "str"),
+    ("ckpt",         "Student checkpoint to resume  (blank=new)",   "opt_path"),
+    ("teacher_ckpt", "Teacher checkpoint  (blank = raw heuristic)", "opt_path"),
+]
+
+# ── Worker ────────────────────────────────────────────────────────────────────
+
+def _collect_worker(args: tuple) -> list[tuple]:
+    """Play n_games of depth-N search self-play; return (feature_871, target) pairs."""
+    n_games, depth, project_root, teacher_ckpt = args
+    import math as _math
+    from pathlib import Path as _Path
+    sys.path.insert(0, project_root)
+    sys.path.insert(0, str(_Path(project_root) / "python"))
+
+    from engine import Position, set_leaf_eval, clear_leaf_eval
+    from training.value_features import compute_features, FEATURE_SIZE
+
+    if teacher_ckpt:
+        import torch
+        from training.value_net import load_checkpoint
+        teacher, _ = load_checkpoint(teacher_ckpt, "cpu")
+        _x = torch.zeros(1, FEATURE_SIZE)
+
+        @torch.inference_mode()
+        def _leaf_eval(tensor) -> float:
+            feats = compute_features(tensor)
+            _x[0, :] = torch.from_numpy(feats)
+            return float(teacher(_x)[0, 0])
+
+        set_leaf_eval(_leaf_eval)
+
+    data: list[tuple] = []
+    for _ in range(n_games):
+        pos = Position()
+        ply = 0
+        while not pos.is_terminal() and ply < MAX_PLIES:
+            tensor        = pos.to_tensor()
+            white_to_move = pos.fen().split()[1] == 'w'
+            move, score_white, _, _ = pos.search(depth, 0)
+            if not move:
+                break
+            score_stm = score_white if white_to_move else -score_white
+            target    = float(_math.tanh(score_stm / 600.0))
+            data.append((compute_features(tensor).copy(), target))
+            pos.make_move(move)
+            ply += 1
+
+    if teacher_ckpt:
+        clear_leaf_eval()
+    return data
+
+
+def _split(n: int, k: int) -> list[int]:
+    base, rem = divmod(n, k)
+    return [base + (1 if i < rem else 0) for i in range(k)]
+
+
+def collect_data(n_games: int, depth: int, n_workers: int,
+                 teacher_ckpt: str) -> list[tuple]:
+    batches  = _split(n_games, n_workers)
+    root_str = str(_PROJECT_ROOT)
+    all_data: list[tuple] = []
+    n_done   = 0
+    with ProcessPoolExecutor(max_workers=n_workers) as pool:
+        futs = [pool.submit(_collect_worker, (b, depth, root_str, teacher_ckpt))
+                for b in batches]
+        for fut in as_completed(futs):
+            all_data.extend(fut.result())
+            n_done += 1
+            filled = n_done * 20 // len(batches)
+            bar    = "█" * filled + "░" * (20 - filled)
+            print(f"\r  [{bar}] {n_done}/{len(batches)} batches  "
+                  f"({len(all_data)} pos)\033[K", end="", flush=True)
+    print(f"\r  {len(all_data)} positions from {n_games} games{' ' * 30}")
+    return all_data
+
+
+# ── Training ──────────────────────────────────────────────────────────────────
+
+def train_epoch(net, optimizer, data: list[tuple],
+                batch_size: int, device: str) -> float:
+    import numpy as np
+    import torch
+    import torch.nn.functional as F
+    from torch.utils.data import TensorDataset, DataLoader
+
+    feats_np = np.stack([d[0] for d in data]).astype(np.float32)
+    vals_np  = np.array([d[1] for d in data], dtype=np.float32)
+    feats_t  = torch.from_numpy(feats_np).to(device)
+    vals_t   = torch.from_numpy(vals_np).to(device).unsqueeze(1)
+
+    loader = DataLoader(TensorDataset(feats_t, vals_t),
+                        batch_size=batch_size, shuffle=True)
+    net.train()
+    total_loss = 0.0
+    for x, y in loader:
+        optimizer.zero_grad()
+        loss = F.mse_loss(net(x), y)
+        loss.backward()
+        optimizer.step()
+        total_loss += loss.item()
+    net.eval()
+    return total_loss / len(loader)
+
+
+# ── Main loop ─────────────────────────────────────────────────────────────────
+
+def run_training(cfg: dict) -> None:
+    depth        = int(cfg["depth"])
+    n_games      = int(cfg["n_games"])
+    n_iters      = int(cfg["n_iters"])
+    ckpt_every   = int(cfg.get("ckpt_every", 10))
+    batch_size   = int(cfg["batch_size"])
+    lr           = float(cfg["lr"])
+    n_workers    = int(cfg.get("n_workers", 0)) or (os.cpu_count() or 2)
+    device       = resolve_device(cfg.get("device") or None)
+    ckpt_path    = cfg.get("ckpt", "").strip()
+    teacher_ckpt = cfg.get("teacher_ckpt", "").strip()
+
+    teacher_label = Path(teacher_ckpt).name if teacher_ckpt else "heuristic"
+    W = 70
+    print(f"\n{'─' * W}")
+    print(f"  Imitation  d={depth}  teacher={teacher_label}  "
+          f"{n_games} games/iter  {n_iters} iters  device={device}")
+    print(f"{'─' * W}")
+    print(f"  {'Iter':>4}  {'Samples':>8}  {'Loss':>10}  {'Elapsed':>8}  Checkpoint")
+    print(f"{'─' * W}", flush=True)
+
+    import torch
+    from training.value_net import ValueNet, load_checkpoint
+
+    if ckpt_path:
+        net, start_step = load_checkpoint(ckpt_path, device)
+        print(f"  Resumed from {Path(ckpt_path).name}  (step {start_step})", flush=True)
+    else:
+        net        = ValueNet().to(device)
+        start_step = 0
+
+    optimizer = torch.optim.Adam(net.parameters(), lr=lr)
+    csv_path  = LOG_DIR / f"imitation_{time.strftime('%Y%m%d_%H%M%S')}.csv"
+    csv_rows: list[dict] = []
+    step = start_step
+
+    for it in range(n_iters):
+        t0   = time.time()
+        data = collect_data(n_games, depth, n_workers, teacher_ckpt)
+        loss = train_epoch(net, optimizer, data, batch_size, device)
+
+        step    += 1
+        elapsed  = time.time() - t0
+        t_str    = (f"{elapsed:.1f}s" if elapsed < 60
+                    else f"{int(elapsed) // 60}m{int(elapsed) % 60:02d}s")
+        is_last  = (it + 1 == n_iters)
+
+        if step % ckpt_every == 0 or is_last:
+            ckpt_out = CKPT_DIR / f"imitation_{step:06d}.pt"
+            import torch as _torch
+            _torch.save({"model": net.state_dict(),
+                         "hidden": list(net.hidden),
+                         "cycle": step}, ckpt_out)
+            latest = CKPT_DIR / "imitation_latest.pt"
+            try:
+                latest.unlink(missing_ok=True)
+                latest.symlink_to(ckpt_out.resolve())
+            except OSError:
+                shutil.copy2(ckpt_out, latest)
+            ckpt_name = ckpt_out.name
+        else:
+            ckpt_name = ""
+
+        print(f"  {step:>4}  {len(data):>8}  {loss:>10.6f}  {t_str:>8}  {ckpt_name}",
+              flush=True)
+        csv_rows.append({
+            "iter":       step,
+            "n_samples":  len(data),
+            "train_loss": f"{loss:.6f}",
+            "elapsed_s":  f"{elapsed:.1f}",
+            "ckpt":       ckpt_name,
+        })
+
+    print(f"{'─' * W}")
+    print(f"  CSV → {csv_path}")
+    print(f"  Latest → {CKPT_DIR / 'imitation_latest.pt'}\n")
+
+    with csv_path.open("w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=list(csv_rows[0].keys()))
+        writer.writeheader()
+        writer.writerows(csv_rows)
+
+
+# ── Entry point ───────────────────────────────────────────────────────────────
+
+def main() -> None:
+    ensure_dirs()
+    cfg = dict(DEFAULTS)
+    if CONFIG_FILE.exists():
+        cfg.update(json.loads(CONFIG_FILE.read_text()))
+    cfg = run_config_tui(cfg, FIELDS)
+    CONFIG_FILE.write_text(json.dumps(cfg, indent=2))
+    run_training(cfg)
+
+
+if __name__ == "__main__":
+    main()

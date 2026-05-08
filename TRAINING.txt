@@ -77,24 +77,33 @@ Manual curriculum: use run_sf_eval_training.py directly, raising sf_elo by hand
 when loss plateaus for ~30 cycles.
 
 
-Phase 3 — Self-play
---------------------
-Once competitive with Stockfish at ~2100, switch to self-play.
-Backup the current checkpoint before switching:
-  cp models/checkpoints/value_latest.pt models/checkpoints/value_preselfplay_<cycle>.pt
+Phase 3 — Iterative distillation (preferred over raw self-play)
+----------------------------------------------------------------
+Instead of training on game outcomes, use run_distill.py to progressively
+raise the quality of the training signal.  Each round:
+  1. Play n_games of alpha-beta self-play at depth D, using the previous
+     round's net as the leaf evaluator.
+  2. Label every position with tanh(search_score_stm / 600) — a per-position
+     estimate, not a noisy game outcome.
+  3. Train the student net on those labels for n_iters epochs.
+  4. The student becomes the teacher for the next round.
 
-  ckpt             models/checkpoints/value_latest.pt
-  ab_depth         3
-  games_per_cycle  20
-  train_steps      200
-  lr               0.00003   ← lower than SF-eval phase; model is now fine-tuning
-  n_workers        0
+This avoids self-play decay (labels come from search, not outcomes) and
+progressively internalises deeper search without needing MCTS.
 
-Monitor logs/selfplay_*.csv for:
-  - loss: should continue falling gradually
-  - W/D/L balance: roughly equal White/Black wins indicates consistent play
-  - auto_eval: watch for regression vs Stockfish; if win% drops, lower lr or
-    revert to SF-eval training for a few hundred cycles to recalibrate.
+Recommended starting point after Phase 2:
+  seed_ckpt  models/checkpoints/value_latest.pt
+  n_rounds   5
+  depth      4
+  n_games    200
+  n_iters    20
+
+Logs to logs/distill_*.csv.  Checkpoints: distill_r01.pt … distill_rNN.pt.
+Use run_match.py or run_elo_estimate.py to evaluate after each round.
+
+Raw self-play (legacy):
+  run_selfplay_training.py trains on win/loss/draw outcomes; tends to regress
+  without MCTS or search-based labels.  Use iterative distillation instead.
 
 
 ================================================================================
@@ -272,6 +281,50 @@ book_max_ply      int        20                                   Max half-moves
 max_moves         int        200                                  Max plies per game
 device            str        (blank)                              cpu / gpu / blank = auto
 ckpt_every        int        5                                    Save checkpoint every N cycles within round
+
+────────────────────────────────────────────────────────────────────────────────
+python/scripts/run_imitation_train.py
+────────────────────────────────────────────────────────────────────────────────
+Imitation-train ValueNet on ML-guided alpha-beta self-play.  At every position
+the depth-N search score (tanh-normalised, STM perspective) is used as the
+training target — dense per-position signal, not a noisy game outcome.
+If teacher_ckpt is set, that net guides the leaf eval; otherwise the raw C++
+heuristic is used.  Saves imitation_NNNNNN.pt / imitation_latest.pt.
+
+Field        Type      Default   Description
+──────────── ───────── ───────── ──────────────────────────────────────────────
+depth        int       4         Alpha-beta search depth for data generation
+n_games      int       100       Games per iteration
+n_iters      int       20        Training iterations
+ckpt_every   int       10        Save checkpoint every N iterations
+batch_size   int       512       Mini-batch size
+lr           float     0.001     Learning rate
+n_workers    int       0         Parallel workers (0 = auto)
+device       str       (blank)   cpu / gpu / blank = auto
+ckpt         opt_path  (blank)   Student checkpoint to resume (blank = new)
+teacher_ckpt opt_path  (blank)   Teacher checkpoint (blank = raw heuristic)
+
+────────────────────────────────────────────────────────────────────────────────
+python/scripts/run_distill.py
+────────────────────────────────────────────────────────────────────────────────
+Automated iterative distillation.  Calls run_imitation_train.run_training()
+once per round, using each round's output as the teacher for the next.
+Round 1 uses the raw C++ heuristic (or seed_ckpt) as teacher.
+Output: distill_r01.pt … distill_rNN.pt and distill_latest.pt.
+Seeds defaults from run_imitation_train.json if present.
+
+Field        Type      Default   Description
+──────────── ───────── ───────── ──────────────────────────────────────────────
+n_rounds     int       5         Number of distillation rounds
+depth        int       4         Search depth (same for all rounds)
+n_games      int       100       Games per iteration
+n_iters      int       20        Iterations per round
+ckpt_every   int       10        Save checkpoint every N iters within a round
+batch_size   int       512       Mini-batch size
+lr           float     0.001     Learning rate
+n_workers    int       0         Parallel workers (0 = auto)
+device       str       (blank)   cpu / gpu / blank = auto
+seed_ckpt    opt_path  (blank)   Warm-start for round 1 (blank = fresh net)
 
 ────────────────────────────────────────────────────────────────────────────────
 python/scripts/run_auto_eval.py  (headless — called by autoeval.sh)
