@@ -77,8 +77,17 @@ def _parse_pgn(path: str) -> list[dict]:
 
 # ── Board display ──────────────────────────────────────────────────────────────
 
+# 256-colour square backgrounds and piece foregrounds
+_SQ_LIGHT = "\033[48;5;223m"   # wheat
+_SQ_DARK  = "\033[48;5;130m"   # warm brown
+_FG_WHITE = "\033[1;97m"       # bold bright white
+_FG_BLACK = "\033[1;30m"       # bold dark
+_RST      = "\033[0m"
+
+
 def _draw_board(fen: str) -> list[str]:
-    """Return 10 lines: file labels, 8 rank rows, file labels."""
+    """Return 10 lines: file labels, 8 coloured rank rows, file labels.
+    Each cell is 3 chars wide: space + piece + space on a coloured background."""
     placement = fen.split()[0]
     board = []
     for rank_str in placement.split('/'):
@@ -90,12 +99,24 @@ def _draw_board(fen: str) -> list[str]:
                 row.append(c)
         board.append(row)  # board[0] = rank 8
 
-    files = "  a  b  c  d  e  f  g  h"
+    # File labels: 2-char rank prefix + 3 chars per file
+    files = "  " + "".join(f" {c} " for c in "abcdefgh")
     lines = [files]
     for r, row in enumerate(board):
         rank_num = 8 - r
-        cells = "  ".join(_PIECE.get(p, p) for p in row)
-        lines.append(f"{rank_num} {cells}")
+        cells = ""
+        for f, piece in enumerate(row):
+            # a1 is dark: dark when (file_idx + rank_idx_from_1) % 2 == 0
+            # file_idx=f, rank_idx_from_1 = rank_num-1 = 7-r
+            dark = (f + (7 - r)) % 2 == 0
+            bg   = _SQ_DARK if dark else _SQ_LIGHT
+            if piece == '.':
+                cells += f"{bg}   {_RST}"
+            elif piece.isupper():
+                cells += f"{bg}{_FG_WHITE} {_PIECE.get(piece, piece)} {_RST}"
+            else:
+                cells += f"{bg}{_FG_BLACK} {_PIECE.get(piece, piece)} {_RST}"
+        lines.append(f"{rank_num} {cells} {rank_num}")
     lines.append(files)
     return lines
 
