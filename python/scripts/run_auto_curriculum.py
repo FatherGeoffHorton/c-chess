@@ -176,7 +176,7 @@ def _run_match(ckpt_path: str, sf_elo: int, n_games: int,
             else:             draws  += 1
             filled = done * 20 // n_games
             bar    = "█" * filled + "░" * (20 - filled)
-            print(f"\r  [{bar}] {done}/{n_games}  W{wins}/D{draws}/L{losses}",
+            print(f"\r  [{bar}] {done}/{n_games}  W{wins}/D{draws}/L{losses}\033[K",
                   end="", flush=True)
 
     return wins, draws, losses
@@ -284,7 +284,7 @@ def main() -> None:
                         samples.extend(collect_sf_eval_samples(game))
                         filled = done_count * 20 // n_games
                         bar    = "█" * filled + "░" * (20 - filled)
-                        print(f"\r  [{bar}] {done_count}/{n_games} games",
+                        print(f"\r  [{bar}] {done_count}/{n_games} games\033[K",
                               end="", flush=True)
 
                 _replay.append(samples)

@@ -214,7 +214,7 @@ def main() -> None:
 
                     filled = done_count * 20 // n_games
                     bar    = "█" * filled + "░" * (20 - filled)
-                    print(f"\r  ● Cycle {cycle}  [{bar}] {done_count}/{n_games}",
+                    print(f"\r  ● Cycle {cycle}  [{bar}] {done_count}/{n_games}\033[K",
                           end="", flush=True)
 
             # ── Compute label stats ───────────────────────────────────────────

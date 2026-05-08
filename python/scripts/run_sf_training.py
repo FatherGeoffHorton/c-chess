@@ -231,7 +231,7 @@ def main():
                         filled = decisive * 20 // n_games
                         bar    = "█" * filled + "░" * (20 - filled)
                         print(f"\r  ● Cycle {cycle}  [{bar}] {decisive}/{n_games}"
-                              f"  W{wins}/D{draws}/L{losses}", end="", flush=True)
+                              f"  W{wins}/D{draws}/L{losses}\033[K", end="", flush=True)
 
             # ── Train ─────────────────────────────────────────────────────────
             _replay.append(samples)
