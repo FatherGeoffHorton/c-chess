@@ -58,14 +58,23 @@ Output: models/checkpoints/value_cycle<N>.pt
         models/checkpoints/value_latest.pt
 
 
-Phase 2 — Curriculum: raise Stockfish ELO
-------------------------------------------
-Resume from the latest checkpoint and increase sf_elo in steps.
+Phase 2 — Automated curriculum (recommended)
+---------------------------------------------
+run_auto_curriculum.py automates ELO advancement: train for N cycles at T, play
+a match, advance T by elo_step if the network scores >= win_threshold.
 
-  ckpt     models/checkpoints/value_latest.pt
-  sf_elo   1800  (then 2000, 2200, …)
+  ckpt             models/checkpoints/value_latest.pt
+  starting_elo     1320   (or wherever training left off)
+  cycles_per_round 100
+  match_games      50
+  win_threshold    0.40
+  elo_step         100
 
-Repeat until the network holds its own against SF ~2100.
+Logs to logs/curriculum_*.csv.  Run until the network reaches the desired level,
+then optionally switch to self-play.
+
+Manual curriculum: use run_sf_eval_training.py directly, raising sf_elo by hand
+when loss plateaus for ~30 cycles.
 
 
 Phase 3 — Self-play
@@ -228,6 +237,41 @@ book             opt_path   gm2001.bin                           Polyglot openin
 book_max_ply     int        20                                   Max half-moves to use book
 buffer_cycles    int        10                                   Replay buffer depth in cycles (1 = off)
 label_scale      int        400                                  tanh(score_cp / label_scale) scaling
+
+────────────────────────────────────────────────────────────────────────────────
+python/scripts/run_auto_curriculum.py
+────────────────────────────────────────────────────────────────────────────────
+Automated SF-eval curriculum with ELO advancement.  Each round:
+  1. Train cycles_per_round sf_eval cycles at current T.
+  2. Play match_games games of ML vs SF at T.
+  3. If ML scores >= win_threshold × total_points → T += elo_step.
+HUD shows rolling round history (round, T, avg_loss, W/D/L, pts, pct%, action).
+Logs to logs/curriculum_YYYYMMDD_HHMMSS.csv.
+
+Field             Type       Default                              Description
+───────────────── ────────── ──────────────────────────────────── ──────────────────────────────
+ckpt              opt_path   models/checkpoints/value_latest.pt  Checkpoint to resume (blank = new)
+starting_elo      int        1320                                 Starting Stockfish ELO (T₀)
+max_elo           int        0                                    Maximum ELO cap (0 = no limit)
+elo_step          int        100                                  ELO increase on each advance
+win_threshold     float      0.40                                 Points fraction needed to advance
+cycles_per_round  int        100                                  SF-eval cycles per training round
+match_games       int        50                                   Games in the eval match
+sf_time_ms        int        50                                   Stockfish ms/move for training
+match_time_ms     int        100                                  Stockfish ms/move for match
+ab_depth          int        4                                    ML search depth for eval match
+games_per_cycle   int        50                                   SF-eval games per cycle
+train_steps       int        200                                  Gradient steps per cycle
+batch_size        int        256                                  Training batch size
+lr                float      0.0001                               Learning rate
+n_workers         int        0                                    Parallel workers (0 = auto)
+buffer_cycles     int        10                                   Replay buffer depth in cycles (1 = off)
+label_scale       int        400                                  tanh(score_cp / label_scale)
+book              opt_path   gm2001.bin                           Polyglot opening book (blank = none)
+book_max_ply      int        20                                   Max half-moves to use book
+max_moves         int        200                                  Max plies per game
+device            str        (blank)                              cpu / gpu / blank = auto
+ckpt_every        int        5                                    Save checkpoint every N cycles within round
 
 ────────────────────────────────────────────────────────────────────────────────
 python/scripts/run_auto_eval.py  (headless — called by autoeval.sh)

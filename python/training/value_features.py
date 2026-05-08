@@ -53,6 +53,25 @@ def augment_color(tensor) -> np.ndarray:
     return r.reshape(1152)
 
 
+def collect_sf_eval_samples(game: dict) -> list:
+    """4-way augment a SF-eval game.
+
+    game["raw_samples"] is a list of (1152-float tensor, float label) pairs
+    where label = tanh(score_cp / label_scale) from White's POV.
+    """
+    samples = []
+    for t_raw, lbl in game["raw_samples"]:
+        lv      = np.float32(lbl)
+        t_lr    = augment_lr(t_raw)
+        t_col   = augment_color(t_raw)
+        t_lrcol = augment_lr(t_col)
+        samples.append((compute_features(t_raw).copy(),    lv))
+        samples.append((compute_features(t_lr).copy(),     lv))
+        samples.append((compute_features(t_col).copy(),   -lv))
+        samples.append((compute_features(t_lrcol).copy(), -lv))
+    return samples
+
+
 def collect_game_samples(game: dict) -> list:
     """4-way augment all positions from a completed game.
 

@@ -22,8 +22,6 @@ import csv
 import json
 import math
 import os
-import re
-import subprocess
 import sys
 import time
 from collections import deque
@@ -35,9 +33,11 @@ _PYTHON_ROOT  = _PROJECT_ROOT / "python"
 sys.path.insert(0, str(_PROJECT_ROOT))
 sys.path.insert(0, str(_PYTHON_ROOT))
 
-from core.config_tui    import run_config_tui
-from core.utils         import CONFIG_DIR, LOG_DIR, ensure_dirs, resolve_device
-from training.value_net import save_checkpoint
+from core.config_tui         import run_config_tui
+from core.sf_eval_worker     import play_game as _play_game
+from core.utils              import CONFIG_DIR, LOG_DIR, ensure_dirs, resolve_device
+from training.value_features import collect_sf_eval_samples
+from training.value_net      import save_checkpoint, train_value_steps
 
 CONFIG_FILE = CONFIG_DIR / "run_sf_eval_training.json"
 
@@ -78,116 +78,6 @@ FIELDS = [
     ("buffer_cycles",   "Replay buffer depth  (cycles, 1 = off)",       "int"),
     ("label_scale",     "tanh scale in centipawns  (e.g. 400)",         "int"),
 ]
-
-# ── Worker ────────────────────────────────────────────────────────────────────
-# No global state or initializer — each game creates and owns its Stockfish
-# process, avoiding BrokenProcessPool failures from initializer exceptions.
-
-def _sf_send(proc, cmd: str) -> None:
-    proc.stdin.write(cmd + "\n")
-    proc.stdin.flush()
-
-
-def _sf_wait(proc, token: str) -> None:
-    while True:
-        line = proc.stdout.readline()
-        if not line:
-            raise RuntimeError("Stockfish process ended unexpectedly")
-        if token in line:
-            return
-
-
-def _launch_sf(elo: int) -> subprocess.Popen:
-    proc = subprocess.Popen(
-        ["stockfish"],
-        stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-        text=True, bufsize=1,
-    )
-    _sf_send(proc, "uci")
-    _sf_wait(proc, "uciok")
-    if elo > 0:
-        _sf_send(proc, "setoption name UCI_LimitStrength value true")
-        _sf_send(proc, f"setoption name UCI_Elo value {elo}")
-    _sf_send(proc, "ucinewgame")
-    _sf_send(proc, "isready")
-    _sf_wait(proc, "readyok")
-    return proc
-
-
-def _play_game(game_idx: int, max_moves: int,
-               sf_elo: int, sf_time_ms: int, label_scale: int,
-               book_path: str, book_max_ply: int) -> dict:
-    import math as _math
-    from engine import Position
-
-    book = None
-    if book_path:
-        from core.opening_book import OpeningBook
-        book = OpeningBook(book_path)
-
-    proc = _launch_sf(sf_elo)
-    try:
-        pos    = Position()
-        played: list[str] = []
-        ply    = 0
-
-        if book is not None:
-            while ply < book_max_ply:
-                mv = book.probe(pos.hash())
-                if not mv:
-                    break
-                pos.make_move(mv)
-                played.append(mv)
-                ply += 1
-
-        raw_samples: list[tuple] = []
-
-        while not pos.is_terminal() and ply < max_moves:
-            pos_cmd = ("position startpos moves " + " ".join(played)
-                       if played else "position startpos")
-            _sf_send(proc, pos_cmd)
-            _sf_send(proc, f"go movetime {sf_time_ms}")
-
-            score_cp = 0
-            move     = None
-            while True:
-                line = proc.stdout.readline().strip()
-                if not line:
-                    continue
-                if line.startswith("info"):
-                    m = re.search(r"score cp (-?\d+)", line)
-                    if m:
-                        score_cp = int(m.group(1))
-                    m2 = re.search(r"score mate (-?\d+)", line)
-                    if m2:
-                        score_cp = 30000 if int(m2.group(1)) > 0 else -30000
-                elif line.startswith("bestmove"):
-                    parts = line.split()
-                    mv    = parts[1] if len(parts) > 1 else "(none)"
-                    move  = None if mv == "(none)" else mv
-                    break
-
-            if move is None:
-                break
-
-            tensor   = pos.to_tensor()
-            stm_sign = 1 if ply % 2 == 0 else -1
-            label    = float(stm_sign * _math.tanh(score_cp / label_scale))
-            raw_samples.append((tensor, label))
-
-            pos.make_move(move)
-            played.append(move)
-            ply += 1
-
-    finally:
-        try:
-            _sf_send(proc, "quit")
-            proc.wait(timeout=3)
-        except Exception:
-            proc.terminate()
-
-    return {"raw_samples": raw_samples}
-
 
 # ── HUD ───────────────────────────────────────────────────────────────────────
 
@@ -245,9 +135,7 @@ def main() -> None:
 
     import numpy as np
     import torch
-    import torch.nn.functional as F
 
-    from training.value_features import compute_features, augment_lr, augment_color
     from training.value_net import ValueNet
 
     device        = resolve_device(cfg["device"] or None)
@@ -322,15 +210,7 @@ def main() -> None:
                             f.cancel()
                         raise
 
-                    for t_raw, lbl in game["raw_samples"]:
-                        lv      = np.float32(lbl)
-                        t_lr    = augment_lr(t_raw)
-                        t_col   = augment_color(t_raw)
-                        t_lrcol = augment_lr(t_col)
-                        samples.append((compute_features(t_raw).copy(),    lv))
-                        samples.append((compute_features(t_lr).copy(),     lv))
-                        samples.append((compute_features(t_col).copy(),   -lv))
-                        samples.append((compute_features(t_lrcol).copy(), -lv))
+                    samples.extend(collect_sf_eval_samples(game))
 
                     filled = done_count * 20 // n_games
                     bar    = "█" * filled + "░" * (20 - filled)
@@ -354,25 +234,7 @@ def main() -> None:
                  f"● Cycle {cycle}  training {steps} steps  ({len(all_samples)} samples) …",
                  len(_replay), buffer_cycles)
 
-            loss_avg = float("nan")
-            if len(all_samples) >= batch_size:
-                net.train()
-                total_loss = 0.0
-                feats_np   = np.stack([s[0] for s in all_samples])
-                vals_np    = np.array([s[1] for s in all_samples], dtype=np.float32)
-                n          = len(all_samples)
-                for _ in range(steps):
-                    idx     = np.random.randint(0, n, batch_size)
-                    feats_t = torch.from_numpy(feats_np[idx]).to(device)
-                    vals_t  = torch.from_numpy(vals_np[idx]).to(device)
-                    pred    = net(feats_t).squeeze(-1)
-                    loss    = F.mse_loss(pred, vals_t)
-                    opt.zero_grad()
-                    loss.backward()
-                    opt.step()
-                    total_loss += loss.item()
-                net.eval()
-                loss_avg = total_loss / steps
+            loss_avg = train_value_steps(net, opt, all_samples, steps, batch_size, device)
 
             elapsed = time.time() - t0
 

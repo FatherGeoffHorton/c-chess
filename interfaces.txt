@@ -76,6 +76,20 @@ collect_game_samples(game: dict) -> list[tuple[ndarray[871], float]]
     # 4-way augment all positions from a completed game.
     # game must have keys: tensors (list of 1152-float), value (float, White POV)
 
+collect_sf_eval_samples(game: dict) -> list[tuple[ndarray[871], float]]
+    # 4-way augment an SF-eval game (per-position labels).
+    # game must have key: raw_samples (list of (1152-float tensor, float label))
+
+--------------------------------------------------------------------------------
+Python — python/core/sf_eval_worker.py
+--------------------------------------------------------------------------------
+
+play_game(game_idx: int, max_moves: int, sf_elo: int, sf_time_ms: int,
+          label_scale: int, book_path: str, book_max_ply: int) -> dict
+    # Plays one SF-vs-SF game; each call creates its own Stockfish subprocess.
+    # Returns {"raw_samples": list[tuple[list[float], float]]}
+    # label = tanh(score_cp / label_scale) * stm_sign, White's POV
+
 --------------------------------------------------------------------------------
 Python — python/core/ml_vs_sf.py
 --------------------------------------------------------------------------------

@@ -236,4 +236,22 @@ Notes.txt — Running log of modifications, bug fixes, and experiments
     - Loop now runs until n_games decisive results, same as run_sf_training.py.
       Draws are counted in HUD/CSV but contribute no training samples.
 
+2026-05-08  Finish refactoring run_sf_eval_training.py; add run_auto_curriculum.py
+    - run_sf_eval_training.py: replaced inline augmentation loop with
+      collect_sf_eval_samples(game) and replaced inline training loop with
+      train_value_steps().  Removed now-unused imports (re, subprocess,
+      compute_features, augment_lr, augment_color, torch.nn.functional).
+    - run_auto_curriculum.py: new script that automates SF-eval imitation training
+      with automatic ELO advancement.
+      Each round:
+        1. Run cycles_per_round sf_eval cycles at current T.
+        2. Play match_games games of ML vs SF at T.
+        3. If ML scores >= win_threshold of points → T += elo_step.
+        4. Repeat until interrupted.
+      Key defaults: cycles_per_round=100, match_games=50, win_threshold=0.40,
+      elo_step=100, starting_elo=1320, max_elo=0 (no cap).
+      HUD: rolling history table (round, T, avg_loss, W/D/L, pts, pct, action).
+      CSV log: curriculum_YYYYMMDD_HHMMSS.csv (round, elo, avg_loss, …).
+    - interfaces.txt updated: collect_sf_eval_samples and sf_eval_worker.play_game.
+
 ================================================================================
