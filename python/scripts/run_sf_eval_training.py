@@ -120,7 +120,7 @@ def _hud(cfg: dict, device: str, n_workers: int,
         print()
 
     print(sep)
-    print(f"  {status}", end="", flush=True)
+    print(f"  {status}", flush=True)
 
 
 # ── Main ──────────────────────────────────────────────────────────────────────
