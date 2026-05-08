@@ -236,6 +236,15 @@ Notes.txt — Running log of modifications, bug fixes, and experiments
     - Loop now runs until n_games decisive results, same as run_sf_training.py.
       Draws are counted in HUD/CSV but contribute no training samples.
 
+2026-05-08  run_game_viewer.py — interactive PGN browser and game replayer
+    - Config TUI: pgn_file field (opt_path); accepts path as CLI arg to skip TUI.
+    - Game list: numbered table with White, Black, result (White/Black/Draw), move count.
+    - Board display: unicode chess pieces (♜♞♝…) via pos.fen() + FEN parsing.
+    - SAN→UCI: iterates pos.legal_moves(), matches via pos.move_to_san(uci).
+    - Move list: wrapped at 68 chars; current move shown in [bold yellow brackets].
+    - All positions pre-computed as FEN strings so ←/→ navigation is instant.
+    - Controls: ← h (prev), → l Space (next), g (game list), q (quit).
+
 2026-05-08  Finish refactoring run_sf_eval_training.py; add run_auto_curriculum.py
     - run_sf_eval_training.py: replaced inline augmentation loop with
       collect_sf_eval_samples(game) and replaced inline training loop with
