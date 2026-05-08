@@ -5,7 +5,8 @@ run_auto_curriculum.py — Automated SF-eval curriculum training.
 Each round:
   1. Train for cycles_per_round sf_eval cycles at Stockfish ELO T.
   2. Play a match_games match of ML vs SF at ELO T.
-  3. If ML scores >= win_threshold * total_points → T += elo_step.
+     Early-exit the match when the outcome is statistically certain.
+  3. If ML scores >= win_threshold * match_games points → T += elo_step.
   4. Repeat until interrupted.
 
 Run with: conda run -n AI python python/scripts/run_auto_curriculum.py
@@ -87,6 +88,7 @@ FIELDS = [
 
 # ── HUD ───────────────────────────────────────────────────────────────────────
 
+_banner:  str       = ""   # last completed round's result line
 _history: list[dict] = []
 _HUD_ROWS = 6
 _HUD_W    = 76
@@ -96,18 +98,27 @@ def _clear() -> None:
     print("\033[2J\033[H", end="", flush=True)
 
 
+def _bar(n: int, total: int, width: int = 20) -> str:
+    filled = n * width // max(total, 1)
+    return "█" * filled + "░" * (width - filled)
+
+
 def _hud(cfg: dict, device: str, n_workers: int,
-         t_start: float, log_name: str, status: str,
-         current_elo: int) -> None:
+         t_start: float, log_name: str, current_elo: int) -> None:
+    """Draw the static HUD through the final separator.
+    Caller must print two progress lines immediately after."""
     sep = "─" * _HUD_W
     elapsed_min = (time.time() - t_start) / 60
     thresh_pct  = cfg["win_threshold"] * 100
 
     print(sep)
-    print(f"  Auto-curriculum  ·  SF-eval training → ML vs SF  "
-          f"·  {device}  ·  {n_workers} workers")
-    print(f"  {cfg['cycles_per_round']} train cycles  ·  {cfg['match_games']} match games  "
-          f"·  lr {cfg['lr']}  ·  threshold {thresh_pct:.0f}%  ·  {elapsed_min:.1f} min elapsed")
+    print(f"  {_banner}" if _banner else "")
+    print(sep)
+    print(f"  Auto-curriculum  ·  SF-eval training → ML vs SF"
+          f"  ·  {device}  ·  {n_workers} workers")
+    print(f"  {cfg['cycles_per_round']} train cycles  ·  {cfg['match_games']} match games"
+          f"  ·  lr {cfg['lr']}  ·  threshold {thresh_pct:.0f}%"
+          f"  ·  {elapsed_min:.1f} min elapsed")
     print(f"  Current T={current_elo}"
           + (f"  (max {cfg['max_elo']})" if cfg["max_elo"] else "")
           + f"  ·  {log_name}")
@@ -116,20 +127,30 @@ def _hud(cfg: dict, device: str, n_workers: int,
           f"{'L':>4}  {'Pts':>6}  {'Pct%':>6}  Action")
     print(f"  {'─'*4}  {'─'*5}  {'─'*8}  {'─'*4}  {'─'*4}  "
           f"{'─'*4}  {'─'*6}  {'─'*6}  {'─'*8}")
-
     for h in _history[-_HUD_ROWS:]:
-        loss_s   = f"{h['avg_loss']:.4f}" if not math.isnan(h['avg_loss']) else "       —"
-        pts_s    = f"{h['pts']:.1f}"
-        pct_s    = f"{h['pct']*100:.1f}%"
-        action_s = h["action"]
+        loss_s = f"{h['avg_loss']:.4f}" if not math.isnan(h['avg_loss']) else "       —"
         print(f"  {h['round']:>4}  {h['elo']:>5}  {loss_s:>8}  "
               f"{h['wins']:>4}  {h['draws']:>4}  {h['losses']:>4}  "
-              f"{pts_s:>6}  {pct_s:>6}  {action_s}")
+              f"{h['pts']:>6.1f}  {h['pct']*100:>5.1f}%  {h['action']}")
     for _ in range(_HUD_ROWS - len(_history[-_HUD_ROWS:])):
         print()
-
     print(sep)
-    print(f"  {status}", flush=True)
+    # Caller prints two progress lines here
+
+
+def _init_progress(line1: str, line2: str) -> None:
+    """Print initial two progress lines after _hud(). Cursor ends on line2 (no newline)."""
+    print(f"  {line1}\n  {line2}", end="", flush=True)
+
+
+def _set_progress(line1: str | None = None, line2: str | None = None) -> None:
+    """Update one or both progress lines in place. Cursor must be at end of line2."""
+    if line1 is not None and line2 is not None:
+        print(f"\033[A\r  {line1}\033[K\n\r  {line2}\033[K", end="", flush=True)
+    elif line1 is not None:
+        print(f"\033[A\r  {line1}\033[K\n", end="", flush=True)
+    elif line2 is not None:
+        print(f"\r  {line2}\033[K", end="", flush=True)
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -144,47 +165,10 @@ def _resolve_book(book_cfg: str) -> str:
     return str(full) if full.exists() else ""
 
 
-def _run_match(ckpt_path: str, sf_elo: int, n_games: int,
-               ab_depth: int, sf_time_ms: int, max_moves: int,
-               book_path: str, book_max_ply: int,
-               n_workers: int) -> tuple[int, int, int]:
-    """Play n_games ML-vs-SF match; return (wins, draws, losses) from ML's POV."""
-    from core.ml_vs_sf import init_worker as _init_worker, play_game as _ml_play_game
-
-    init_args = (str(_PROJECT_ROOT), ckpt_path, ab_depth,
-                 sf_elo, sf_time_ms, book_path, book_max_ply)
-
-    wins = draws = losses = 0
-    with ProcessPoolExecutor(max_workers=n_workers,
-                             initializer=_init_worker,
-                             initargs=init_args) as pool:
-        futs = [pool.submit(_ml_play_game, i, max_moves) for i in range(n_games)]
-        done = 0
-        for fut in as_completed(futs):
-            done += 1
-            try:
-                game = fut.result()
-            except Exception:
-                import traceback
-                traceback.print_exc(file=sys.stderr)
-                losses += 1
-                continue
-            r    = game["result"]
-            ml_w = game["ml_is_white"]
-            if   r == "1-0":  wins   += ml_w;   losses += (not ml_w)
-            elif r == "0-1":  losses += ml_w;   wins   += (not ml_w)
-            else:             draws  += 1
-            filled = done * 20 // n_games
-            bar    = "█" * filled + "░" * (20 - filled)
-            print(f"\r  [{bar}] {done}/{n_games}  W{wins}/D{draws}/L{losses}\033[K",
-                  end="", flush=True)
-
-    return wins, draws, losses
-
-
 # ── Main ──────────────────────────────────────────────────────────────────────
 
 def main() -> None:
+    global _banner
     ensure_dirs()
     cfg = dict(DEFAULTS)
     if CONFIG_FILE.exists():
@@ -194,6 +178,7 @@ def main() -> None:
 
     import numpy as np
     import torch
+    from core.ml_vs_sf import init_worker as _ml_init, play_game as _ml_play_game
     from training.value_net import ValueNet
 
     device        = resolve_device(cfg["device"] or None)
@@ -212,9 +197,7 @@ def main() -> None:
     max_elo       = int(cfg["max_elo"])
     ab_depth      = int(cfg["ab_depth"])
     match_time_ms = int(cfg["match_time_ms"])
-
-    current_elo = int(cfg["starting_elo"])
-
+    current_elo   = int(cfg["starting_elo"])
     book_path     = _resolve_book(cfg.get("book", ""))
     book_max_ply  = int(cfg.get("book_max_ply", 20))
 
@@ -241,10 +224,6 @@ def main() -> None:
     t_total = time.time()
     rnd     = 0
 
-    _clear()
-    _hud(cfg, device, n_workers, t_total, log_path.name,
-         f"Starting at T={current_elo} from cycle {global_cycle} …", current_elo)
-
     try:
         while True:
             rnd += 1
@@ -254,17 +233,22 @@ def main() -> None:
 
             # ── Training phase ────────────────────────────────────────────────
             _replay: deque[list] = deque(maxlen=buffer_cycles)
-            total_loss = 0.0
+            total_loss     = 0.0
             trained_cycles = 0
+
+            _clear()
+            _hud(cfg, device, n_workers, t_total, log_path.name, current_elo)
+            _init_progress(
+                f"[{_bar(0, cycles_pr)}] 0/{cycles_pr} cycles",
+                f"[{_bar(0, n_games)}] 0/{n_games} games",
+            )
 
             for local_cycle in range(1, cycles_pr + 1):
                 global_cycle += 1
-
-                _clear()
-                _hud(cfg, device, n_workers, t_total, log_path.name,
-                     f"● Round {rnd}  T={current_elo}  "
-                     f"training cycle {local_cycle}/{cycles_pr} …",
-                     current_elo)
+                _set_progress(
+                    f"[{_bar(local_cycle - 1, cycles_pr)}] {local_cycle}/{cycles_pr} cycles",
+                    f"[{_bar(0, n_games)}] 0/{n_games} games",
+                )
 
                 samples: list = []
                 with ProcessPoolExecutor(max_workers=n_workers) as pool:
@@ -282,14 +266,12 @@ def main() -> None:
                                 f.cancel()
                             raise
                         samples.extend(collect_sf_eval_samples(game))
-                        filled = done_count * 20 // n_games
-                        bar    = "█" * filled + "░" * (20 - filled)
-                        print(f"\r  [{bar}] {done_count}/{n_games} games\033[K",
-                              end="", flush=True)
+                        _set_progress(
+                            line2=f"[{_bar(done_count, n_games)}] {done_count}/{n_games} games",
+                        )
 
                 _replay.append(samples)
                 all_samples = [s for cyc in _replay for s in cyc]
-
                 loss = train_value_steps(net, opt, all_samples, steps, batch_size, device)
                 if not math.isnan(loss):
                     total_loss     += loss
@@ -298,22 +280,55 @@ def main() -> None:
                 if global_cycle % ckpt_every == 0:
                     save_checkpoint(net, global_cycle)
 
-            # Save checkpoint at end of training phase
-            saved = save_checkpoint(net, global_cycle)
+            saved    = save_checkpoint(net, global_cycle)
             avg_loss = total_loss / trained_cycles if trained_cycles else float("nan")
 
             # ── Match phase ───────────────────────────────────────────────────
-            _clear()
-            _hud(cfg, device, n_workers, t_total, log_path.name,
-                 f"● Round {rnd}  T={current_elo}  "
-                 f"match {match_games} games vs SF-{current_elo} …",
-                 current_elo)
+            ml_init_args = (str(_PROJECT_ROOT), str(saved), ab_depth,
+                            current_elo, match_time_ms, book_path, book_max_ply)
 
-            wins, draws, losses = _run_match(
-                str(saved), current_elo, match_games,
-                ab_depth, match_time_ms, max_moves,
-                book_path, book_max_ply, n_workers,
+            _clear()
+            _hud(cfg, device, n_workers, t_total, log_path.name, current_elo)
+            _init_progress(
+                f"── match vs SF-{current_elo} ──",
+                f"[{_bar(0, match_games)}] 0/{match_games}  W0/D0/L0",
             )
+
+            wins = draws = losses = 0
+            with ProcessPoolExecutor(max_workers=n_workers,
+                                     initializer=_ml_init,
+                                     initargs=ml_init_args) as pool:
+                futs = [pool.submit(_ml_play_game, i, max_moves)
+                        for i in range(match_games)]
+                for fut in as_completed(futs):
+                    try:
+                        game = fut.result()
+                    except Exception:
+                        import traceback
+                        traceback.print_exc(file=sys.stderr)
+                        losses += 1
+                        continue
+                    r, ml_w = game["result"], game["ml_is_white"]
+                    if   r == "1-0":  wins   += ml_w;   losses += (not ml_w)
+                    elif r == "0-1":  losses += ml_w;   wins   += (not ml_w)
+                    else:             draws  += 1
+
+                    done = wins + draws + losses
+                    pts  = wins + draws * 0.5
+                    rem  = match_games - done
+                    _set_progress(
+                        line2=(f"[{_bar(done, match_games)}] {done}/{match_games}"
+                               f"  W{wins}/D{draws}/L{losses}"),
+                    )
+
+                    # Early exit when outcome is certain
+                    if pts / match_games >= win_threshold:          # can't fall below
+                        for f in futs: f.cancel()
+                        break
+                    if (pts + rem) / match_games < win_threshold:   # can't reach threshold
+                        for f in futs: f.cancel()
+                        break
+
             total_pts = wins + draws * 0.5
             total_gms = wins + draws + losses
             pct       = total_pts / total_gms if total_gms else 0.0
@@ -329,30 +344,27 @@ def main() -> None:
                 action = "hold"
 
             # ── Log ───────────────────────────────────────────────────────────
+            elo_logged = current_elo - elo_step if action.startswith("T→") else current_elo
             write_header = not log_path.exists()
             with log_path.open("a", newline="") as f:
                 w = csv.DictWriter(f, fieldnames=log_cols)
                 if write_header:
                     w.writeheader()
-                w.writerow({"round":   rnd,
-                            "elo":     current_elo - elo_step if action.startswith("T→") else current_elo,
+                w.writerow({"round": rnd, "elo": elo_logged,
                             "avg_loss": f"{avg_loss:.6f}",
-                            "wins":    wins, "draws": draws, "losses": losses,
-                            "points":  f"{total_pts:.1f}",
-                            "pct":     f"{pct:.4f}",
-                            "action":  action})
+                            "wins": wins, "draws": draws, "losses": losses,
+                            "points": f"{total_pts:.1f}",
+                            "pct":    f"{pct:.4f}",
+                            "action": action})
 
-            _history.append({"round":    rnd,
-                             "elo":      current_elo - elo_step if action.startswith("T→") else current_elo,
+            _history.append({"round": rnd, "elo": elo_logged,
                              "avg_loss": avg_loss,
                              "wins": wins, "draws": draws, "losses": losses,
                              "pts": total_pts, "pct": pct, "action": action})
 
-            _clear()
-            _hud(cfg, device, n_workers, t_total, log_path.name,
-                 f"● Round {rnd} done  W{wins}/D{draws}/L{losses}  "
-                 f"{pct*100:.1f}%  → {action}",
-                 current_elo)
+            _banner = (f"● Round {rnd} done"
+                       f"  W{wins}/D{draws}/L{losses}"
+                       f"  {pct*100:.1f}%  → {action}")
 
     except KeyboardInterrupt:
         pass
