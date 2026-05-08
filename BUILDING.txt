@@ -1,0 +1,123 @@
+================================================================================
+BUILDING.txt — Build instructions for c-chess
+================================================================================
+
+All builds require:
+  - CMake >= 3.18
+  - A C++20-capable compiler
+  - conda environment named "AI" with Python 3.11
+  - Git (FetchContent pulls Disservin chess-library and pybind11 v2.12.0)
+
+IMPORTANT — fresh clone / new machine:
+  The build/ directory is git-ignored and must be created locally on each
+  machine.  Never copy or commit build/ between machines; CMakeCache.txt
+  embeds absolute paths and will cause errors if moved.  Always run the
+  cmake configure step from scratch after cloning.
+
+rm -rf build
+conda run -n AI cmake -B build -DPYTHON_EXECUTABLE=$(conda run -n AI python -c "import sys;print(sys.executable)")
+conda run -n AI cmake --build build
+
+The build produces:
+  python/engine/chess_engine.<suffix>   (imported as `from engine import chess_engine`)
+
+  Suffix by platform:
+    macOS   → chess_engine.cpython-311-darwin.so
+    Linux   → chess_engine.cpython-311-x86_64-linux-gnu.so
+    Windows → chess_engine.cp311-win_amd64.pyd
+
+
+────────────────────────────────────────────────────────────────────────────────
+macOS (Apple Silicon or Intel)
+────────────────────────────────────────────────────────────────────────────────
+
+cd /path/to/c-chess
+
+conda run -n AI cmake -B build \
+    -DPYTHON_EXECUTABLE=$(conda run -n AI python -c "import sys;print(sys.executable)")
+
+conda run -n AI cmake --build build
+
+# First configure only — symlink for clangd
+ln -sf build/compile_commands.json compile_commands.json
+
+Smoke test:
+  conda run -n AI python -c \
+    "from engine import chess_engine; p = chess_engine.Position(); print(len(p.legal_moves()))"
+  → 20
+
+
+────────────────────────────────────────────────────────────────────────────────
+Fedora Linux / WSL2 Fedora
+────────────────────────────────────────────────────────────────────────────────
+
+Prerequisites (if not already installed):
+  sudo dnf install cmake gcc-c++ git
+
+cd /path/to/c-chess
+
+conda run -n AI cmake -B build \
+    -DPYTHON_EXECUTABLE=$(conda run -n AI python -c "import sys;print(sys.executable)")
+
+conda run -n AI cmake --build build
+
+# First configure only — symlink for clangd
+ln -sf build/compile_commands.json compile_commands.json
+
+Smoke test:
+  conda run -n AI python -c \
+    "from engine import chess_engine; p = chess_engine.Position(); print(len(p.legal_moves()))"
+  → 20
+
+Note: if the conda env uses a non-default prefix, replace "AI" with the full
+path: conda run -p /path/to/envs/AI ...
+
+
+────────────────────────────────────────────────────────────────────────────────
+Cross-compile for Windows x86-64 (from Fedora)
+────────────────────────────────────────────────────────────────────────────────
+
+This produces chess_engine.cp311-win_amd64.pyd for use on a Windows machine
+that has Python 3.11 and the conda AI environment.
+
+Step 1 — Install the MinGW-w64 cross toolchain:
+
+  sudo dnf install mingw64-gcc-c++ mingw64-winpthreads-static
+
+Step 2 — Obtain Windows Python 3.11 headers and import library:
+
+  a. Download the Windows installer (NOT the embeddable zip) from python.org:
+       https://www.python.org/downloads/windows/
+     Choose "Windows installer (64-bit)" for Python 3.11.x.
+
+  b. Install it under Wine or extract with 7-Zip/innoextract, then copy the
+     resulting directory (containing include/ and libs/) to Fedora, e.g.:
+       ~/win-python311/
+         include/Python.h  ...
+         libs/python311.lib
+
+  Alternatively, if you have a Windows machine with Python 3.11 already
+  installed, copy C:\Python311\include\ and C:\Python311\libs\ over.
+
+Step 3 — Configure and build:
+
+  cd /path/to/c-chess
+
+  cmake -B build-win \
+      -DCMAKE_TOOLCHAIN_FILE=cmake/toolchain-mingw64.cmake \
+      -DWIN_PYTHON_PREFIX=$HOME/win-python311
+
+  cmake --build build-win
+
+  Output: python/engine/chess_engine.cp311-win_amd64.pyd
+
+Step 4 — Deploy to Windows:
+
+  Copy python/engine/chess_engine.cp311-win_amd64.pyd to the Windows machine's
+  c-chess/python/engine/ directory.  No other C++ runtime files are needed if
+  the Windows conda AI env has the MinGW runtime (or link statically with
+  -static-libgcc -static-libstdc++, which the toolchain file enables by default).
+
+Note: FetchContent runs on the Fedora host during configure; it downloads the
+Disservin and pybind11 headers into build-win/_deps/.  No network access
+required on the Windows target.
