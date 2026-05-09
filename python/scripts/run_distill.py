@@ -42,29 +42,33 @@ CONFIG_FILE      = CONFIG_DIR / "run_distill.json"
 IMIT_CONFIG_FILE = CONFIG_DIR / "run_imitation_train.json"
 
 DEFAULTS: dict = {
-    "n_rounds":   5,
-    "depth":      4,
-    "n_games":    100,
-    "n_iters":    20,
-    "ckpt_every": 10,
-    "batch_size": 512,
-    "lr":         1e-3,
-    "n_workers":  0,
-    "device":     "",
-    "seed_ckpt":  "",
+    "n_rounds":    5,
+    "depth":       4,
+    "n_games":     100,
+    "n_iters":     20,
+    "ckpt_every":  10,
+    "batch_size":  512,
+    "lr":          1e-3,
+    "n_workers":   0,
+    "device":      "",
+    "seed_ckpt":   "",
+    "book":        "gm2001.bin",
+    "book_max_ply": 20,
 }
 
 FIELDS = [
-    ("n_rounds",  "Distillation rounds",                           "int"),
-    ("depth",     "Search depth per round",                        "int"),
-    ("n_games",   "Games per iteration",                           "int"),
-    ("n_iters",   "Iterations per round",                          "int"),
-    ("ckpt_every","Save checkpoint every N iters",                 "int"),
-    ("batch_size","Mini-batch size",                               "int"),
-    ("lr",        "Learning rate",                                 "float"),
-    ("n_workers", "Parallel workers  (0 = auto)",                  "int"),
-    ("device",    "Device  (blank=auto, cpu, gpu)",                "str"),
-    ("seed_ckpt", "Seed checkpoint for round 1  (blank=new)",      "opt_path"),
+    ("n_rounds",   "Distillation rounds",                           "int"),
+    ("depth",      "Search depth per round",                        "int"),
+    ("n_games",    "Games per iteration",                           "int"),
+    ("n_iters",    "Iterations per round",                          "int"),
+    ("ckpt_every", "Save checkpoint every N iters",                 "int"),
+    ("batch_size", "Mini-batch size",                               "int"),
+    ("lr",         "Learning rate",                                 "float"),
+    ("n_workers",  "Parallel workers  (0 = auto)",                  "int"),
+    ("device",     "Device  (blank=auto, cpu, gpu)",                "str"),
+    ("seed_ckpt",  "Seed checkpoint for round 1  (blank=new)",      "opt_path"),
+    ("book",       "Opening book  (.bin, blank = none)",            "opt_path"),
+    ("book_max_ply","Max plies to use book",                        "int"),
 ]
 
 # ── Distillation loop ─────────────────────────────────────────────────────────
@@ -74,14 +78,16 @@ def run_distillation(cfg: dict) -> None:
     seed_ckpt = cfg.get("seed_ckpt", "").strip()
 
     base = {
-        "depth":      cfg["depth"],
-        "n_games":    cfg["n_games"],
-        "n_iters":    cfg["n_iters"],
-        "ckpt_every": cfg.get("ckpt_every", 10),
-        "batch_size": cfg["batch_size"],
-        "lr":         cfg["lr"],
-        "n_workers":  cfg["n_workers"],
-        "device":     cfg["device"],
+        "depth":        cfg["depth"],
+        "n_games":      cfg["n_games"],
+        "n_iters":      cfg["n_iters"],
+        "ckpt_every":   cfg.get("ckpt_every", 10),
+        "batch_size":   cfg["batch_size"],
+        "lr":           cfg["lr"],
+        "n_workers":    cfg["n_workers"],
+        "device":       cfg["device"],
+        "book":         cfg.get("book", ""),
+        "book_max_ply": cfg.get("book_max_ply", 20),
     }
 
     csv_path     = LOG_DIR / f"distill_{time.strftime('%Y%m%d_%H%M%S')}.csv"
@@ -162,7 +168,8 @@ def main() -> None:
     if IMIT_CONFIG_FILE.exists():
         imit = json.loads(IMIT_CONFIG_FILE.read_text())
         for k in ("depth", "n_games", "n_iters", "ckpt_every",
-                  "batch_size", "lr", "n_workers", "device"):
+                  "batch_size", "lr", "n_workers", "device",
+                  "book", "book_max_ply"):
             if k in imit:
                 cfg[k] = imit[k]
     if CONFIG_FILE.exists():

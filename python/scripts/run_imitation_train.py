@@ -35,16 +35,18 @@ CONFIG_FILE = CONFIG_DIR / "run_imitation_train.json"
 MAX_PLIES   = 200
 
 DEFAULTS: dict = {
-    "depth":        4,
-    "n_games":      100,
-    "n_iters":      20,
-    "ckpt_every":   10,
-    "batch_size":   512,
-    "lr":           1e-3,
-    "n_workers":    0,
-    "device":       "",
-    "ckpt":         "",
-    "teacher_ckpt": "",
+    "depth":         4,
+    "n_games":       100,
+    "n_iters":       20,
+    "ckpt_every":    10,
+    "batch_size":    512,
+    "lr":            1e-3,
+    "n_workers":     0,
+    "device":        "",
+    "ckpt":          "",
+    "teacher_ckpt":  "",
+    "book":          "gm2001.bin",
+    "book_max_ply":  20,
 }
 
 FIELDS = [
@@ -58,13 +60,15 @@ FIELDS = [
     ("device",       "Device  (blank=auto, cpu, gpu)",              "str"),
     ("ckpt",         "Student checkpoint to resume  (blank=new)",   "opt_path"),
     ("teacher_ckpt", "Teacher checkpoint  (blank = raw heuristic)", "opt_path"),
+    ("book",         "Opening book  (.bin, blank = none)",          "opt_path"),
+    ("book_max_ply", "Max plies to use book",                       "int"),
 ]
 
 # ── Worker ────────────────────────────────────────────────────────────────────
 
 def _collect_worker(args: tuple) -> list[tuple]:
     """Play n_games of depth-N search self-play; return (feature_871, target) pairs."""
-    n_games, depth, project_root, teacher_ckpt = args
+    n_games, depth, project_root, teacher_ckpt, book_path, book_max_ply = args
     import math as _math
     from pathlib import Path as _Path
     sys.path.insert(0, project_root)
@@ -72,6 +76,11 @@ def _collect_worker(args: tuple) -> list[tuple]:
 
     from engine import Position, set_leaf_eval, clear_leaf_eval
     from training.value_features import compute_features, FEATURE_SIZE
+
+    book = None
+    if book_path:
+        from core.opening_book import OpeningBook
+        book = OpeningBook(book_path)
 
     if teacher_ckpt:
         import torch
@@ -92,6 +101,13 @@ def _collect_worker(args: tuple) -> list[tuple]:
         for _ in range(n_games):
             pos = Position()
             ply = 0
+            if book is not None:
+                while ply < book_max_ply:
+                    mv = book.probe(pos.hash())
+                    if not mv:
+                        break
+                    pos.make_move(mv)
+                    ply += 1
             while not pos.is_terminal() and ply < MAX_PLIES:
                 tensor        = pos.to_tensor()
                 white_to_move = pos.fen().split()[1] == 'w'
@@ -115,13 +131,14 @@ def _split(n: int, k: int) -> list[int]:
 
 
 def collect_data(n_games: int, depth: int, n_workers: int,
-                 teacher_ckpt: str) -> list[tuple]:
+                 teacher_ckpt: str, book_path: str, book_max_ply: int) -> list[tuple]:
     batches  = _split(n_games, n_workers)
     root_str = str(_PROJECT_ROOT)
     all_data: list[tuple] = []
     n_done   = 0
     with ProcessPoolExecutor(max_workers=n_workers) as pool:
-        futs = [pool.submit(_collect_worker, (b, depth, root_str, teacher_ckpt))
+        futs = [pool.submit(_collect_worker,
+                            (b, depth, root_str, teacher_ckpt, book_path, book_max_ply))
                 for b in batches]
         for fut in as_completed(futs):
             all_data.extend(fut.result())
@@ -175,6 +192,14 @@ def run_training(cfg: dict) -> None:
     device       = resolve_device(cfg.get("device") or None)
     ckpt_path    = cfg.get("ckpt", "").strip()
     teacher_ckpt = cfg.get("teacher_ckpt", "").strip()
+    book_path    = cfg.get("book", "").strip()
+    book_max_ply = int(cfg.get("book_max_ply", 20))
+    if book_path and not Path(book_path).is_absolute():
+        candidate = _PROJECT_ROOT / book_path
+        if candidate.exists():
+            book_path = str(candidate)
+        else:
+            book_path = ""
 
     teacher_label = Path(teacher_ckpt).name if teacher_ckpt else "heuristic"
     W = 70
@@ -203,7 +228,8 @@ def run_training(cfg: dict) -> None:
     try:
         for it in range(n_iters):
             t0   = time.time()
-            data = collect_data(n_games, depth, n_workers, teacher_ckpt)
+            data = collect_data(n_games, depth, n_workers, teacher_ckpt,
+                               book_path, book_max_ply)
             loss = train_epoch(net, optimizer, data, batch_size, device)
 
             step    += 1
