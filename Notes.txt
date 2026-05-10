@@ -2,6 +2,34 @@
 Notes.txt — Running log of modifications, bug fixes, and experiments
 ================================================================================
 
+2026-05-10  Batch GPU leaf evaluation for distillation acceleration
+    - Problem: GPU meter barely moved during distillation.  Each depth-0 leaf
+      node in alpha-beta called a Python callback one at a time (GIL + single-
+      sample inference → ~1 GPU call per leaf, batch size always 1).
+    - Solution: two-pass protocol exposed from C++ (search.hpp / search.cpp):
+        Pass 1 (collect)  — set_collect_mode(True), run search().  Every depth-0
+          node appends (Zobrist hash, 1152-float tensor) to a global buffer while
+          still returning the C++ heuristic value for pruning.
+        GPU batch eval    — Python stacks all leaf tensors from ALL active game
+          positions into one matrix, runs a single teacher forward pass.
+        Pass 2 (cache)    — clear_tt(), set_eval_cache({hash: value}), re-run
+          search().  Depth-0 hits now return the neural-net value and skip
+          qsearch entirely.  Misses fall back to normal qsearch.
+    - clear_tt() between passes is essential: heuristic TT entries at internal
+      nodes would otherwise cause wrong cut-offs that mask the neural-net values.
+    - All active games in a worker are advanced one ply at a time together, so
+      the GPU batch size is (n_games_per_worker × ~leaves_per_search).  At
+      n_games=100, depth=4 this is ~3 000–10 000 positions per GPU call vs 1.
+    - _collect_worker rewritten: game loop replaced by a batch-parallel outer
+      loop that collects across all games before evaluating any.
+    - New engine exports: set_collect_mode, get_and_clear_leaf_batch,
+      set_eval_cache, clear_eval_cache, clear_tt  (python/engine/__init__.py).
+    - set_leaf_eval / clear_leaf_eval no longer used in the distillation path;
+      _sample_move calls the teacher directly from Python (no C++ callback).
+    - Smoke tested: neutral cache (all 0.0) → root score = 0 ✓; White-biased
+      cache (all +0.3) → root score positive ✓; full pipeline (4 games, 2 workers,
+      depth 2, with and without teacher) passes end-to-end.
+
 2026-04-29  Initial scaffold
     - Created C++/Python hybrid project structure per Specs.txt.
     - C++ engine wraps Disservin chess-library (header-only, fetched via FetchContent).

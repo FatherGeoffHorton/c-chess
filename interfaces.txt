@@ -22,6 +22,20 @@ class Position:
 
 board_to_tensor(board: chess::Board) -> std::vector<float>   # cpp_engine/include/engine/features.hpp
 
+# Batch GPU leaf evaluation (distillation acceleration)  —  cpp_engine/include/engine/search.hpp
+set_collect_mode(enabled: bool) -> None
+    # While True: each depth-0 node in search() appends (hash, tensor) to an internal buffer
+    # instead of evaluating.  The C++ heuristic value is still returned for pruning.
+get_and_clear_leaf_batch() -> list[tuple[int, list[float]]]
+    # Returns and clears the (hash, 1152-float tensor) pairs collected since last call.
+set_eval_cache(cache: dict[int, float]) -> None
+    # Populate depth-0 cache: {Zobrist hash: value in [-1,1] White's POV}.
+    # Cache hits skip qsearch entirely; misses fall back to normal qsearch.
+clear_eval_cache() -> None
+clear_tt() -> None
+    # Wipe the transposition table between pass-1 (collect) and pass-2 (cache-backed)
+    # searches so heuristic TT entries do not corrupt the neural-net label.
+
 evaluate(board: chess::Board) -> int                         # cpp_engine/include/engine/eval.hpp
     # centipawns, positive = White advantage
     # components: material + PST (all 6 piece types) + king-safety (pawn shield)

@@ -69,7 +69,17 @@ FIELDS = [
 # ── Worker ────────────────────────────────────────────────────────────────────
 
 def _collect_worker(args: tuple) -> list[tuple]:
-    """Play n_games of depth-N search self-play; return (feature_871, target) pairs."""
+    """Play n_games of depth-N search self-play; return (feature_871, target) pairs.
+
+    When a teacher checkpoint is provided all games advance one ply at a time:
+      Pass 1  – C++ heuristic search collects depth-0 leaf tensors for every
+                active game position in a single sweep.
+      GPU eval – all leaves are batch-evaluated by the teacher net in one call.
+      Pass 2  – each game's search re-runs with cached GPU values; the result
+                becomes the training label.
+    Without a teacher the two-pass protocol is skipped and the C++ heuristic
+    score is used directly as the label (round 1 / baseline behaviour).
+    """
     n_games, depth, project_root, teacher_ckpt, book_path, book_max_ply, temperature = args
     import math as _math
     import numpy as _np
@@ -77,7 +87,9 @@ def _collect_worker(args: tuple) -> list[tuple]:
     sys.path.insert(0, project_root)
     sys.path.insert(0, str(_Path(project_root) / "python"))
 
-    from engine import Position, set_leaf_eval, clear_leaf_eval
+    from engine import (Position,
+                        set_collect_mode, get_and_clear_leaf_batch,
+                        set_eval_cache, clear_eval_cache, clear_tt)
     from training.value_features import compute_features, FEATURE_SIZE
 
     book = None
@@ -85,21 +97,20 @@ def _collect_worker(args: tuple) -> list[tuple]:
         from core.opening_book import OpeningBook
         book = OpeningBook(book_path)
 
+    teacher = None
     _eval_fn = None
     if teacher_ckpt:
         import torch
         from training.value_net import load_checkpoint
         teacher, _ = load_checkpoint(teacher_ckpt, "cpu")
-        _x = torch.zeros(1, FEATURE_SIZE)
+        teacher.eval()
 
         @torch.inference_mode()
-        def _leaf_eval(tensor) -> float:
-            feats = compute_features(tensor)
-            _x[0, :] = torch.from_numpy(feats)
-            return float(teacher(_x)[0, 0])
-
-        set_leaf_eval(_leaf_eval)
-        _eval_fn = _leaf_eval
+        def _eval_fn(tensor_raw) -> float:
+            """Direct 1-ply teacher eval used only by _sample_move (pure Python)."""
+            feats = compute_features(tensor_raw)
+            x = torch.from_numpy(feats.astype(_np.float32)).unsqueeze(0)
+            return float(teacher(x)[0, 0])
 
     def _sample_move(pos, legal, white_to_move):
         """Softmax over 1-ply evaluations; returns a move from legal."""
@@ -110,9 +121,9 @@ def _collect_worker(args: tuple) -> list[tuple]:
                 r = pos.result()
                 s = 0.0 if _math.isnan(r) else float(r)
             elif _eval_fn is not None:
-                s = _eval_fn(pos.to_tensor())      # White's perspective [-1, 1]
+                s = _eval_fn(pos.to_tensor())
             else:
-                s = _math.tanh(pos.evaluate() / 600.0)  # C++ heuristic, White's perspective
+                s = _math.tanh(pos.evaluate() / 600.0)
             pos.unmake_move()
             scores.append(s if white_to_move else -s)
         arr = _np.array(scores, dtype=_np.float64) / temperature
@@ -121,36 +132,97 @@ def _collect_worker(args: tuple) -> list[tuple]:
         probs /= probs.sum()
         return legal[_np.random.choice(len(legal), p=probs)]
 
+    # ── Initialise all games (apply book once up front) ───────────────────────
+    # Each game is a mutable list [Position, ply] so we can update ply in place.
+    games: list[list] = []
+    for _ in range(n_games):
+        pos = Position()
+        ply = 0
+        if book is not None:
+            while ply < book_max_ply:
+                mv = book.probe(pos.hash())
+                if not mv:
+                    break
+                pos.make_move(mv)
+                ply += 1
+        games.append([pos, ply])
+
+    active = [not g[0].is_terminal() and g[1] < MAX_PLIES for g in games]
+
     data: list[tuple] = []
     try:
-        for _ in range(n_games):
-            pos = Position()
-            ply = 0
-            if book is not None:
-                while ply < book_max_ply:
-                    mv = book.probe(pos.hash())
-                    if not mv:
-                        break
-                    pos.make_move(mv)
-                    ply += 1
-            while not pos.is_terminal() and ply < MAX_PLIES:
-                tensor        = pos.to_tensor()
+        while any(active):
+            # ── Pass 1: C++ heuristic search; collect depth-0 leaf tensors ───
+            all_hashes: list[int] = []
+            all_raw:    list      = []   # raw 1152-float tensors
+            # Per active game: (game_idx, white_to_move, root_tensor,
+            #                   move_from_pass1, score_from_pass1)
+            batch: list[tuple] = []
+
+            set_collect_mode(True)
+            for i, (is_active, (pos, ply)) in enumerate(zip(active, games)):
+                if not is_active:
+                    continue
+                root_tensor   = pos.to_tensor()
                 white_to_move = pos.fen().split()[1] == 'w'
-                move, score_white, _, _ = pos.search(depth, 0)
+                move_h, score_h, _, _ = pos.search(depth, 0)
+                leaves = get_and_clear_leaf_batch()
+                all_hashes.extend(h for h, _ in leaves)
+                all_raw.extend(t   for _, t in leaves)
+                batch.append((i, white_to_move, root_tensor, move_h, score_h))
+            set_collect_mode(False)
+
+            # ── GPU batch eval ────────────────────────────────────────────────
+            # Build hash→value cache from a single teacher forward pass.
+            if teacher is not None and all_raw:
+                import torch
+                feats = _np.stack(
+                    [compute_features(t) for t in all_raw]
+                ).astype(_np.float32)
+                with torch.no_grad():
+                    vals = teacher(torch.from_numpy(feats)).squeeze(1).tolist()
+                cache: dict[int, float] = {}
+                for h, v in zip(all_hashes, vals):
+                    cache[h] = v          # deduplicates transpositions automatically
+                # Clear TT so heuristic scores from pass 1 don't cause wrong
+                # cut-offs when pass 2 propagates the neural-net cache values.
+                clear_tt()
+                set_eval_cache(cache)
+
+            # ── Pass 2: cache-backed re-search → training label + advance ────
+            for (i, white_to_move, root_tensor, move_h, score_h) in batch:
+                pos = games[i][0]
+
+                if teacher is not None and all_raw:
+                    move, score_white, _, _ = pos.search(depth, 0)
+                else:
+                    move, score_white = move_h, score_h
+
                 if not move:
-                    break
+                    active[i] = False
+                    continue
+
                 score_stm = score_white if white_to_move else -score_white
                 target    = float(_math.tanh(score_stm / 600.0))
-                data.append((compute_features(tensor).copy(), target))
+                data.append((compute_features(root_tensor).copy(), target))
+
                 if temperature > 0.0:
                     legal = pos.legal_moves()
                     if len(legal) > 1:
                         move = _sample_move(pos, legal, white_to_move)
+
                 pos.make_move(move)
-                ply += 1
+                games[i][1] += 1
+                active[i] = not pos.is_terminal() and games[i][1] < MAX_PLIES
+
+            if teacher is not None and all_raw:
+                clear_eval_cache()
+
     finally:
-        if teacher_ckpt:
-            clear_leaf_eval()
+        set_collect_mode(False)
+        clear_eval_cache()
+        clear_tt()
+
     return data
 
 

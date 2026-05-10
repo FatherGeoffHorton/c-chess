@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstring>
 #include <functional>
+#include <unordered_map>
 #include <vector>
 
 static constexpr int INF        = 2'000'000;
@@ -13,7 +14,7 @@ static constexpr int MATE_SCORE = 1'000'000;
 static constexpr int MAX_PLY    = 64;
 static constexpr int ASP_DELTA  = 25;
 
-// ── ML leaf evaluator ─────────────────────────────────────────────────────────
+// ── ML leaf evaluator (Python callback) ───────────────────────────────────────
 
 static std::function<float(const std::vector<float>&)> g_leaf_eval;
 static int g_asp_delta = ASP_DELTA;
@@ -25,6 +26,30 @@ void set_leaf_eval(std::function<float(const std::vector<float>&)> fn) {
 void clear_leaf_eval() {
     g_leaf_eval = {};
     g_asp_delta = ASP_DELTA;
+}
+
+// ── Batch GPU leaf evaluation ──────────────────────────────────────────────────
+
+static bool g_collect_mode = false;
+static std::vector<std::pair<uint64_t, std::vector<float>>> g_leaf_batch;
+static std::unordered_map<uint64_t, float> g_eval_cache;
+
+void set_collect_mode(bool enabled) {
+    g_collect_mode = enabled;
+}
+
+std::vector<std::pair<uint64_t, std::vector<float>>> get_and_clear_leaf_batch() {
+    std::vector<std::pair<uint64_t, std::vector<float>>> out;
+    out.swap(g_leaf_batch);
+    return out;
+}
+
+void set_eval_cache(std::unordered_map<uint64_t, float> cache) {
+    g_eval_cache = std::move(cache);
+}
+
+void clear_eval_cache() {
+    g_eval_cache.clear();
 }
 
 // ── Transposition table ───────────────────────────────────────────────────────
@@ -46,6 +71,10 @@ struct TTEntry {
 static_assert(sizeof(TTEntry) == 16);
 
 static TTEntry tt[TT_SIZE];
+
+void clear_tt() {
+    std::memset(tt, 0, sizeof(tt));
+}
 
 static int score_to_tt(int score, int ply) {
     if (score >  MATE_SCORE - MAX_PLY) return score + ply;
@@ -212,7 +241,25 @@ static int negamax(chess::Board& board, int depth, int ply,
     if (moves.empty())
         return board.inCheck() ? -(MATE_SCORE - ply) : 0;
 
-    if (depth == 0) return qsearch(board, alpha, beta, ctx);
+    if (depth == 0) {
+        if (g_collect_mode) {
+            // Pass 1: record this leaf for the upcoming GPU batch eval.
+            // Fall through to qsearch so the C++ heuristic value is returned
+            // for move ordering / aspiration in this pass.
+            g_leaf_batch.emplace_back(board.hash(), board_to_tensor(board));
+        } else if (!g_eval_cache.empty()) {
+            // Pass 2: if the GPU batch already evaluated this position, use
+            // that value and skip qsearch entirely.
+            auto it = g_eval_cache.find(board.hash());
+            if (it != g_eval_cache.end()) {
+                float raw = it->second;
+                float stm = (board.sideToMove() == chess::Color::WHITE) ? raw : -raw;
+                stm = std::max(-0.9999f, std::min(0.9999f, stm));
+                return static_cast<int>(std::atanh(stm) * 600.0f);
+            }
+        }
+        return qsearch(board, alpha, beta, ctx);
+    }
 
     const bool in_check = board.inCheck();
 

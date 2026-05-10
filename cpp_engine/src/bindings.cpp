@@ -4,6 +4,7 @@
 #include "engine/position.hpp"
 #include "engine/eval.hpp"
 #include "engine/search.hpp"
+#include <unordered_map>
 
 namespace py = pybind11;
 
@@ -60,4 +61,41 @@ PYBIND11_MODULE(chess_engine, m) {
 
     m.def("clear_leaf_eval", &clear_leaf_eval,
           "Remove the registered leaf evaluator and restore the C++ heuristic.");
+
+    // ── Batch GPU leaf evaluation ──────────────────────────────────────────────
+
+    m.def("set_collect_mode", &set_collect_mode, py::arg("enabled"),
+          "Enable/disable leaf tensor collection mode.\n"
+          "While enabled, each depth-0 node adds (hash, tensor) to an internal\n"
+          "buffer instead of (only) calling the leaf evaluator.");
+
+    m.def("get_and_clear_leaf_batch",
+          []() -> py::list {
+              auto leaves = get_and_clear_leaf_batch();
+              py::list result;
+              for (auto& [hash, tensor] : leaves)
+                  result.append(py::make_tuple(hash, tensor));
+              return result;
+          },
+          "Return collected (hash: int, tensor: list[float]) pairs and clear\n"
+          "the internal buffer.  Call after search() in collect mode.");
+
+    m.def("set_eval_cache",
+          [](const py::dict& d) {
+              std::unordered_map<uint64_t, float> cache;
+              cache.reserve(d.size());
+              for (auto& item : d)
+                  cache[item.first.cast<uint64_t>()] = item.second.cast<float>();
+              set_eval_cache(std::move(cache));
+          },
+          py::arg("cache"),
+          "Populate the depth-0 evaluation cache: {hash (int): value (float)}.\n"
+          "Values in [-1, 1] from White's perspective.  Cache hits skip qsearch.");
+
+    m.def("clear_eval_cache", &clear_eval_cache,
+          "Clear the depth-0 evaluation cache.");
+
+    m.def("clear_tt", &clear_tt,
+          "Wipe the transposition table.  Call between pass-1 and pass-2 searches\n"
+          "so heuristic TT entries do not cause wrong cut-offs in the cache-backed pass.");
 }
