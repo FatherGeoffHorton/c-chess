@@ -151,7 +151,8 @@ ab_depth_a   int        4                                    Player A search dep
 ab_depth_b   int        4                                    Player B search depth
 sf_elo       int        1500                                 Stockfish ELO limit (0 = unlimited)
 sf_time_ms   int        100                                  Stockfish ms per move
-ckpt         opt_path   models/checkpoints/value_latest.pt   ML ValueNet checkpoint (.pt)
+ckpt_a       opt_path   models/checkpoints/value_latest.pt   Player A ML checkpoint (.pt)
+ckpt_b       opt_path   models/checkpoints/value_latest.pt   Player B ML checkpoint (.pt)
 book         opt_path   gm2001.bin                           Polyglot opening book (blank = none)
 book_max_ply int        20                                   Max half-moves to use book
 pgn_out      str        logs/match.pgn                       PGN output path
@@ -303,6 +304,9 @@ n_workers    int       0         Parallel workers (0 = auto)
 device       str       (blank)   cpu / gpu / blank = auto
 ckpt         opt_path  (blank)   Student checkpoint to resume (blank = new)
 teacher_ckpt opt_path  (blank)   Teacher checkpoint (blank = raw heuristic)
+book         opt_path  gm2001.bin Opening book (.bin, blank = none)
+book_max_ply int       20        Max plies to use book
+temperature  float     0.5       Move sampling temperature (0 = greedy)
 
 ────────────────────────────────────────────────────────────────────────────────
 python/scripts/run_distill.py
@@ -325,6 +329,9 @@ lr           float     0.001     Learning rate
 n_workers    int       0         Parallel workers (0 = auto)
 device       str       (blank)   cpu / gpu / blank = auto
 seed_ckpt    opt_path  (blank)   Warm-start for round 1 (blank = fresh net)
+book         opt_path  gm2001.bin Opening book (.bin, blank = none)
+book_max_ply int       20        Max plies to use book
+temperature  float     0.5       Move sampling temperature (0 = greedy)
 
 ────────────────────────────────────────────────────────────────────────────────
 python/scripts/run_auto_eval.py  (headless — called by autoeval.sh)

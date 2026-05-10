@@ -38,7 +38,8 @@ DEFAULTS: dict = {
     "ab_depth_b":  4,
     "sf_elo":      1500,
     "sf_time_ms":  100,
-    "ckpt":        "models/checkpoints/value_latest.pt",
+    "ckpt_a":      "models/checkpoints/value_latest.pt",
+    "ckpt_b":      "models/checkpoints/value_latest.pt",
     "book":        "gm2001.bin",
     "book_max_ply": 20,
     "pgn_out":     "logs/match.pgn",
@@ -53,7 +54,8 @@ FIELDS = [
     ("ab_depth_b",   "Player B depth  (alphabeta / ml)",                 "int"),
     ("sf_elo",       "Stockfish ELO  (0 = unlimited)",                   "int"),
     ("sf_time_ms",   "Stockfish ms per move",                            "int"),
-    ("ckpt",         "ML ValueNet checkpoint  (.pt)",                    "opt_path"),
+    ("ckpt_a",       "Player A checkpoint  (.pt, ml only)",              "opt_path"),
+    ("ckpt_b",       "Player B checkpoint  (.pt, ml only)",              "opt_path"),
     ("book",         "Opening book  (.bin, blank = none)",               "opt_path"),
     ("book_max_ply", "Max plies to use book",                            "int"),
     ("pgn_out",      "PGN output path",                                  "str"),
@@ -73,8 +75,8 @@ def _init_worker(project_root: str, cfg_json: str) -> None:
     sys.path.insert(0, project_root)
     sys.path.insert(0, str(Path(project_root) / "python"))
     cfg = json.loads(cfg_json)
-    _g_player_a = make_player(cfg["player_a"], cfg, int(cfg["ab_depth_a"]))
-    _g_player_b = make_player(cfg["player_b"], cfg, int(cfg["ab_depth_b"]))
+    _g_player_a = make_player(cfg["player_a"], cfg, int(cfg["ab_depth_a"]), cfg.get("ckpt_a", ""))
+    _g_player_b = make_player(cfg["player_b"], cfg, int(cfg["ab_depth_b"]), cfg.get("ckpt_b", ""))
 
 
 def _play_game_worker(game_idx: int) -> dict:
@@ -88,7 +90,7 @@ def _play_game_worker(game_idx: int) -> dict:
 
 # ── Player factory ────────────────────────────────────────────────────────────
 
-def make_player(kind: str, cfg: dict, depth: int = 4):
+def make_player(kind: str, cfg: dict, depth: int = 4, ckpt: str = ""):
     from players import AlphaBetaPlayer, RandomPlayer, StockfishPlayer
 
     kind = kind.strip().lower()
@@ -100,7 +102,7 @@ def make_player(kind: str, cfg: dict, depth: int = 4):
         return StockfishPlayer(elo=cfg["sf_elo"], time_ms=cfg["sf_time_ms"])
     elif kind == "ml":
         from players.ml_search_player import MLSearchPlayer
-        p = MLSearchPlayer(cfg["ckpt"], depth=depth)
+        p = MLSearchPlayer(ckpt, depth=depth)
     else:
         raise ValueError(f"Unknown player kind: {kind!r}  (use: random / alphabeta / stockfish / ml)")
 
@@ -200,7 +202,7 @@ def run_match(cfg: dict) -> None:
 
     # Resolve relative paths before passing to workers
     cfg_w = dict(cfg)
-    for key in ("ckpt", "book"):
+    for key in ("ckpt_a", "ckpt_b", "book"):
         val = cfg_w.get(key, "")
         if val and not Path(val).is_absolute():
             full = _PROJECT_ROOT / val

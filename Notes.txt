@@ -245,6 +245,15 @@ Notes.txt — Running log of modifications, bug fixes, and experiments
     - All positions pre-computed as FEN strings so ←/→ navigation is instant.
     - Controls: ← h (prev), → l Space (next), g (game list), q (quit).
 
+2026-05-10  run_match: separate checkpoints per player; distillation temperature sampling
+    - run_match.py: replaced single ckpt field with ckpt_a / ckpt_b so two different
+      ML checkpoints can be compared head-to-head in the same match.
+    - run_imitation_train.py + run_distill.py: added temperature parameter (default 0.5).
+      Full-depth search still provides the training label; the actual move played is
+      sampled via softmax over 1-ply evaluations (teacher net if available, else C++
+      heuristic), giving diverse game trajectories without degrading label quality.
+      Temperature=0 preserves the previous greedy behaviour.
+
 2026-05-08  Add iterative distillation: run_imitation_train.py + run_distill.py
     - Ported from ~/AI/Reversi2 where the same approach solved self-play decay.
     - Core idea: label each position with tanh(search_score_stm / 600), the

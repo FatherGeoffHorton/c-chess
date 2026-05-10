@@ -52,8 +52,9 @@ DEFAULTS: dict = {
     "n_workers":   0,
     "device":      "",
     "seed_ckpt":   "",
-    "book":        "gm2001.bin",
-    "book_max_ply": 20,
+    "book":         "gm2001.bin",
+    "book_max_ply":  20,
+    "temperature":   0.5,
 }
 
 FIELDS = [
@@ -67,8 +68,9 @@ FIELDS = [
     ("n_workers",  "Parallel workers  (0 = auto)",                  "int"),
     ("device",     "Device  (blank=auto, cpu, gpu)",                "str"),
     ("seed_ckpt",  "Seed checkpoint for round 1  (blank=new)",      "opt_path"),
-    ("book",       "Opening book  (.bin, blank = none)",            "opt_path"),
+    ("book",        "Opening book  (.bin, blank = none)",            "opt_path"),
     ("book_max_ply","Max plies to use book",                        "int"),
+    ("temperature", "Move sampling temperature  (0 = greedy)",      "float"),
 ]
 
 # ── Distillation loop ─────────────────────────────────────────────────────────
@@ -88,6 +90,7 @@ def run_distillation(cfg: dict) -> None:
         "device":       cfg["device"],
         "book":         cfg.get("book", ""),
         "book_max_ply": cfg.get("book_max_ply", 20),
+        "temperature":  cfg.get("temperature", 0.0),
     }
 
     csv_path     = LOG_DIR / f"distill_{time.strftime('%Y%m%d_%H%M%S')}.csv"
@@ -169,7 +172,7 @@ def main() -> None:
         imit = json.loads(IMIT_CONFIG_FILE.read_text())
         for k in ("depth", "n_games", "n_iters", "ckpt_every",
                   "batch_size", "lr", "n_workers", "device",
-                  "book", "book_max_ply"):
+                  "book", "book_max_ply", "temperature"):
             if k in imit:
                 cfg[k] = imit[k]
     if CONFIG_FILE.exists():

@@ -47,6 +47,7 @@ DEFAULTS: dict = {
     "teacher_ckpt":  "",
     "book":          "gm2001.bin",
     "book_max_ply":  20,
+    "temperature":   0.5,
 }
 
 FIELDS = [
@@ -62,14 +63,16 @@ FIELDS = [
     ("teacher_ckpt", "Teacher checkpoint  (blank = raw heuristic)", "opt_path"),
     ("book",         "Opening book  (.bin, blank = none)",          "opt_path"),
     ("book_max_ply", "Max plies to use book",                       "int"),
+    ("temperature",  "Move sampling temperature  (0 = greedy)",     "float"),
 ]
 
 # ── Worker ────────────────────────────────────────────────────────────────────
 
 def _collect_worker(args: tuple) -> list[tuple]:
     """Play n_games of depth-N search self-play; return (feature_871, target) pairs."""
-    n_games, depth, project_root, teacher_ckpt, book_path, book_max_ply = args
+    n_games, depth, project_root, teacher_ckpt, book_path, book_max_ply, temperature = args
     import math as _math
+    import numpy as _np
     from pathlib import Path as _Path
     sys.path.insert(0, project_root)
     sys.path.insert(0, str(_Path(project_root) / "python"))
@@ -82,6 +85,7 @@ def _collect_worker(args: tuple) -> list[tuple]:
         from core.opening_book import OpeningBook
         book = OpeningBook(book_path)
 
+    _eval_fn = None
     if teacher_ckpt:
         import torch
         from training.value_net import load_checkpoint
@@ -95,6 +99,27 @@ def _collect_worker(args: tuple) -> list[tuple]:
             return float(teacher(_x)[0, 0])
 
         set_leaf_eval(_leaf_eval)
+        _eval_fn = _leaf_eval
+
+    def _sample_move(pos, legal, white_to_move):
+        """Softmax over 1-ply evaluations; returns a move from legal."""
+        scores = []
+        for mv in legal:
+            pos.make_move(mv)
+            if pos.is_terminal():
+                r = pos.result()
+                s = 0.0 if _math.isnan(r) else float(r)
+            elif _eval_fn is not None:
+                s = _eval_fn(pos.to_tensor())      # White's perspective [-1, 1]
+            else:
+                s = _math.tanh(pos.evaluate() / 600.0)  # C++ heuristic, White's perspective
+            pos.unmake_move()
+            scores.append(s if white_to_move else -s)
+        arr = _np.array(scores, dtype=_np.float64) / temperature
+        arr -= arr.max()
+        probs = _np.exp(arr)
+        probs /= probs.sum()
+        return legal[_np.random.choice(len(legal), p=probs)]
 
     data: list[tuple] = []
     try:
@@ -117,6 +142,10 @@ def _collect_worker(args: tuple) -> list[tuple]:
                 score_stm = score_white if white_to_move else -score_white
                 target    = float(_math.tanh(score_stm / 600.0))
                 data.append((compute_features(tensor).copy(), target))
+                if temperature > 0.0:
+                    legal = pos.legal_moves()
+                    if len(legal) > 1:
+                        move = _sample_move(pos, legal, white_to_move)
                 pos.make_move(move)
                 ply += 1
     finally:
@@ -131,14 +160,16 @@ def _split(n: int, k: int) -> list[int]:
 
 
 def collect_data(n_games: int, depth: int, n_workers: int,
-                 teacher_ckpt: str, book_path: str, book_max_ply: int) -> list[tuple]:
+                 teacher_ckpt: str, book_path: str, book_max_ply: int,
+                 temperature: float) -> list[tuple]:
     batches  = _split(n_games, n_workers)
     root_str = str(_PROJECT_ROOT)
     all_data: list[tuple] = []
     n_done   = 0
     with ProcessPoolExecutor(max_workers=n_workers) as pool:
         futs = [pool.submit(_collect_worker,
-                            (b, depth, root_str, teacher_ckpt, book_path, book_max_ply))
+                            (b, depth, root_str, teacher_ckpt,
+                             book_path, book_max_ply, temperature))
                 for b in batches]
         for fut in as_completed(futs):
             all_data.extend(fut.result())
@@ -194,6 +225,7 @@ def run_training(cfg: dict) -> None:
     teacher_ckpt = cfg.get("teacher_ckpt", "").strip()
     book_path    = cfg.get("book", "").strip()
     book_max_ply = int(cfg.get("book_max_ply", 20))
+    temperature  = float(cfg.get("temperature", 0.0))
     if book_path and not Path(book_path).is_absolute():
         candidate = _PROJECT_ROOT / book_path
         if candidate.exists():
@@ -229,7 +261,7 @@ def run_training(cfg: dict) -> None:
         for it in range(n_iters):
             t0   = time.time()
             data = collect_data(n_games, depth, n_workers, teacher_ckpt,
-                               book_path, book_max_ply)
+                               book_path, book_max_ply, temperature)
             loss = train_epoch(net, optimizer, data, batch_size, device)
 
             step    += 1
