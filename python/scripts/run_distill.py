@@ -94,7 +94,7 @@ def run_distillation(cfg: dict) -> None:
     }
 
     csv_path     = LOG_DIR / f"distill_{time.strftime('%Y%m%d_%H%M%S')}.csv"
-    csv_rows: list[dict] = []
+    csv_rows: list[dict] = []   # one row per iteration across all rounds
     current_ckpt = seed_ckpt
 
     W = 70
@@ -116,7 +116,7 @@ def run_distillation(cfg: dict) -> None:
         round_cfg["teacher_ckpt"] = teacher
 
         t0 = time.time()
-        run_training(round_cfg)
+        iter_rows = run_training(round_cfg)
         elapsed = time.time() - t0
 
         latest_link = CKPT_DIR / "imitation_latest.pt"
@@ -139,14 +139,8 @@ def run_distillation(cfg: dict) -> None:
                  else f"{int(elapsed) // 60}m{int(elapsed) % 60:02d}s")
         print(f"\n  Round {r+1} done  →  {round_out.name}  ({t_str})")
 
-        csv_rows.append({
-            "round":      r + 1,
-            "teacher":    teacher_label,
-            "student_in": student_label,
-            "output":     round_out.name,
-            "n_iters":    cfg["n_iters"],
-            "elapsed_s":  f"{elapsed:.0f}",
-        })
+        for row in iter_rows:
+            csv_rows.append({"round": r + 1, "teacher": teacher_label, **row})
 
         current_ckpt = str(round_out)
 

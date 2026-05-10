@@ -284,7 +284,7 @@ def train_epoch(net, optimizer, data: list[tuple],
 
 # ── Main loop ─────────────────────────────────────────────────────────────────
 
-def run_training(cfg: dict) -> None:
+def run_training(cfg: dict) -> list[dict]:
     depth        = int(cfg["depth"])
     n_games      = int(cfg["n_games"])
     n_iters      = int(cfg["n_iters"])
@@ -381,6 +381,8 @@ def run_training(cfg: dict) -> None:
             writer = csv.DictWriter(f, fieldnames=list(csv_rows[0].keys()))
             writer.writeheader()
             writer.writerows(csv_rows)
+
+    return csv_rows
 
 
 # ── Entry point ───────────────────────────────────────────────────────────────
