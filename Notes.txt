@@ -2,6 +2,25 @@
 Notes.txt — Running log of modifications, bug fixes, and experiments
 ================================================================================
 
+2026-05-10  Heuristic evaluator overhaul (eval.cpp)
+    - Tapered evaluation: blends midgame (mg) and endgame (eg) scores based on
+      remaining non-pawn/king material.  Phase 0-24 (full endgame to full opening);
+      mg_factor = (phase * 256 + 12) / 24  (256 = pure opening, 0 = pure endgame).
+    - Separate king PSTs: KING_MG_PST (castled, avoid centre) and KING_EG_PST
+      (centralise; +40 at d4/e4/d5/e5).  Transition automatic via mg_factor/eg_factor.
+    - King safety (pawn shield, 15 cp per missing pawn): now mg-only → fades to 0
+      as the game reaches the endgame.
+    - Rooks on open/semi-open files (+20/+10 cp): mg-only → fades via taper.
+    - Passed pawn bonus: PASSED_BONUS[] = {0,10,20,30,50,75,100,0} by rank;
+      detected via "passer cone" bitboard (own + adjacent files, forward ranks).
+    - Doubled pawn penalty: −15 cp per pawn in a doubled stack (both counted).
+    - Isolated pawn penalty: −15 cp per pawn with no friendly pawns on adjacent files.
+    - Bishop pair bonus: +30 cp in both mg and eg.
+    - Mobility explicitly excluded (too expensive for quiescence node evaluations).
+    - Smoke tested: start=0 ✓, after 1.e4 → +25 ✓, passed pawn e6 → +190 ✓,
+      doubled pawns → lower than expected raw material ✓, bishop pair → +30 ✓,
+      endgame king centre > corner ✓.
+
 2026-05-10  Batch GPU leaf evaluation for distillation acceleration
     - Problem: GPU meter barely moved during distillation.  Each depth-0 leaf
       node in alpha-beta called a Python callback one at a time (GIL + single-
