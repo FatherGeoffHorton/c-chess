@@ -29,7 +29,8 @@ class MLSearchPlayer(Player):
         self._depth      = depth
         self._time_ms    = time_ms
         self._device     = device
-        self._name       = f"ml(d{depth})"
+        ckpt_stem        = Path(ckpt_path).stem if ckpt_path else "untrained"
+        self._name       = f"ml(d{depth},{ckpt_stem})"
 
         ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=True)
         net  = ValueNet(hidden=tuple(ckpt.get("hidden", (512, 256, 128))))
