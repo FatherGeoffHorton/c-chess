@@ -348,12 +348,7 @@ def run_training(cfg: dict) -> list[dict]:
                 _torch.save({"model": net.state_dict(),
                              "hidden": list(net.hidden),
                              "cycle": step}, ckpt_out)
-                latest = CKPT_DIR / "imitation_latest.pt"
-                try:
-                    latest.unlink(missing_ok=True)
-                    latest.symlink_to(ckpt_out.resolve())
-                except OSError:
-                    shutil.copy2(ckpt_out, latest)
+                shutil.copy2(ckpt_out, CKPT_DIR / "imitation_latest.pt")
                 ckpt_name = ckpt_out.name
             else:
                 ckpt_name = ""
