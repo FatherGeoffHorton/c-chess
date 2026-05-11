@@ -2,6 +2,16 @@
 Notes.txt — Running log of modifications, bug fixes, and experiments
 ================================================================================
 
+2026-05-11  Distillation fixes: sampling speed + CSV logging
+    - _sample_move in _collect_worker now always uses the C++ heuristic
+      (pos.evaluate()) for move sampling, even when a teacher is present.
+      Teacher's role is label quality via the batch pass; using it for
+      per-move sampling caused ~3x slowdown in rounds 2+ (25+ sequential
+      single-sample neural net calls per position).  Removed _eval_fn.
+    - run_distill.py now writes logs/distill_*.csv after each round
+      completes, not only at the end of all rounds.  Interrupted runs
+      now produce a complete log up to the last finished round.
+
 2026-05-10  Heuristic evaluator overhaul (eval.cpp)
     - Tapered evaluation: blends midgame (mg) and endgame (eg) scores based on
       remaining non-pawn/king material.  Phase 0-24 (full endgame to full opening);

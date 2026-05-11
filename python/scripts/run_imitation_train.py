@@ -100,30 +100,20 @@ def _collect_worker(args: tuple) -> list[tuple]:
         book = OpeningBook(book_path)
 
     teacher = None
-    _eval_fn = None
     if teacher_ckpt:
         import torch
         from training.value_net import load_checkpoint
         teacher, _ = load_checkpoint(teacher_ckpt, eval_device)
         teacher.eval()
 
-        @torch.inference_mode()
-        def _eval_fn(tensor_raw) -> float:
-            """Direct 1-ply teacher eval used only by _sample_move (pure Python)."""
-            feats = compute_features(tensor_raw)
-            x = torch.from_numpy(feats.astype(_np.float32)).unsqueeze(0).to(eval_device)
-            return float(teacher(x)[0, 0])
-
     def _sample_move(pos, legal, white_to_move):
-        """Softmax over 1-ply evaluations; returns a move from legal."""
+        """Softmax over 1-ply heuristic evaluations; returns a move from legal."""
         scores = []
         for mv in legal:
             pos.make_move(mv)
             if pos.is_terminal():
                 r = pos.result()
                 s = 0.0 if _math.isnan(r) else float(r)
-            elif _eval_fn is not None:
-                s = _eval_fn(pos.to_tensor())
             else:
                 s = _math.tanh(pos.evaluate() / 600.0)
             pos.unmake_move()

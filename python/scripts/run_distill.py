@@ -136,18 +136,18 @@ def run_distillation(cfg: dict) -> None:
         for row in iter_rows:
             csv_rows.append({"round": r + 1, "teacher": teacher_label, **row})
 
+        if csv_rows:
+            with csv_path.open("w", newline="") as f:
+                writer = csv.DictWriter(f, fieldnames=list(csv_rows[0].keys()))
+                writer.writeheader()
+                writer.writerows(csv_rows)
+            print(f"  CSV → {csv_path}")
+
         current_ckpt = str(round_out)
 
     print(f"\n{'═' * W}")
     print(f"  Distillation complete.  Final: {current_ckpt or '(none)'}")
-    print(f"  CSV → {csv_path}")
     print(f"{'═' * W}\n")
-
-    if csv_rows:
-        with csv_path.open("w", newline="") as f:
-            writer = csv.DictWriter(f, fieldnames=list(csv_rows[0].keys()))
-            writer.writeheader()
-            writer.writerows(csv_rows)
 
 
 # ── Entry point ───────────────────────────────────────────────────────────────
