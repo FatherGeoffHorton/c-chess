@@ -284,7 +284,7 @@ def train_epoch(net, optimizer, data: list[tuple],
 
 # ── Main loop ─────────────────────────────────────────────────────────────────
 
-def run_training(cfg: dict) -> list[dict]:
+def run_training(cfg: dict, save_ckpts: bool = True) -> tuple:
     depth        = int(cfg["depth"])
     n_games      = int(cfg["n_games"])
     n_iters      = int(cfg["n_iters"])
@@ -342,7 +342,7 @@ def run_training(cfg: dict) -> list[dict]:
                         else f"{int(elapsed) // 60}m{int(elapsed) % 60:02d}s")
             is_last  = (it + 1 == n_iters)
 
-            if step % ckpt_every == 0 or is_last:
+            if save_ckpts and (step % ckpt_every == 0 or is_last):
                 ckpt_out = CKPT_DIR / f"imitation_{step:06d}.pt"
                 import torch as _torch
                 _torch.save({"model": net.state_dict(),
@@ -368,18 +368,26 @@ def run_training(cfg: dict) -> list[dict]:
         print(f"\n  Interrupted at step {step}.")
 
     print(f"{'─' * W}")
-    print(f"  CSV → {csv_path}")
-    if (CKPT_DIR / "imitation_latest.pt").exists():
-        print(f"  Latest → {CKPT_DIR / 'imitation_latest.pt'}")
+    if save_ckpts:
+        print(f"  CSV → {csv_path}")
+        if (CKPT_DIR / "imitation_latest.pt").exists():
+            print(f"  Latest → {CKPT_DIR / 'imitation_latest.pt'}")
     print()
 
-    if csv_rows:
+    if save_ckpts and csv_rows:
         with csv_path.open("w", newline="") as f:
             writer = csv.DictWriter(f, fieldnames=list(csv_rows[0].keys()))
             writer.writeheader()
             writer.writerows(csv_rows)
 
-    return csv_rows
+    return net, step, csv_rows
+
+
+def save_net(net, step: int, path: Path) -> None:
+    import torch as _torch
+    _torch.save({"model": net.state_dict(),
+                 "hidden": list(net.hidden),
+                 "cycle": step}, path)
 
 
 # ── Entry point ───────────────────────────────────────────────────────────────

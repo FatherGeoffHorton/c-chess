@@ -34,7 +34,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))   # sibling import
 
 from core.config_tui import run_config_tui
 from core.utils import LOG_DIR, CKPT_DIR, CONFIG_DIR, ensure_dirs
-from run_imitation_train import run_training
+from run_imitation_train import run_training, save_net
 
 # ── Config ────────────────────────────────────────────────────────────────────
 
@@ -119,17 +119,11 @@ def run_distillation(cfg: dict) -> None:
         round_cfg["teacher_ckpt"] = teacher
 
         t0 = time.time()
-        iter_rows = run_training(round_cfg)
+        net, step, iter_rows = run_training(round_cfg, save_ckpts=False)
         elapsed = time.time() - t0
 
-        latest_link = CKPT_DIR / "imitation_latest.pt"
-        if not latest_link.exists():
-            print(f"  Warning: imitation_latest.pt missing after round {r+1} — aborting.")
-            break
-
-        actual    = latest_link.resolve()
         round_out = CKPT_DIR / f"distill_r{r+1:02d}.pt"
-        shutil.copy2(actual, round_out)
+        save_net(net, step, round_out)
 
         _dl = CKPT_DIR / "distill_latest.pt"
         _dl.unlink(missing_ok=True)
