@@ -80,7 +80,9 @@ def _collect_worker(args: tuple) -> list[tuple]:
     Without a teacher the two-pass protocol is skipped and the C++ heuristic
     score is used directly as the label (round 1 / baseline behaviour).
     """
-    n_games, depth, project_root, teacher_ckpt, book_path, book_max_ply, temperature = args
+    n_games, depth, project_root, teacher_ckpt, book_path, book_max_ply, temperature, device = args
+    # MPS cannot be used in forked worker processes; fall back to CPU.
+    eval_device = "cpu" if device == "mps" else device
     import math as _math
     import numpy as _np
     from pathlib import Path as _Path
@@ -102,14 +104,14 @@ def _collect_worker(args: tuple) -> list[tuple]:
     if teacher_ckpt:
         import torch
         from training.value_net import load_checkpoint
-        teacher, _ = load_checkpoint(teacher_ckpt, "cpu")
+        teacher, _ = load_checkpoint(teacher_ckpt, eval_device)
         teacher.eval()
 
         @torch.inference_mode()
         def _eval_fn(tensor_raw) -> float:
             """Direct 1-ply teacher eval used only by _sample_move (pure Python)."""
             feats = compute_features(tensor_raw)
-            x = torch.from_numpy(feats.astype(_np.float32)).unsqueeze(0)
+            x = torch.from_numpy(feats.astype(_np.float32)).unsqueeze(0).to(eval_device)
             return float(teacher(x)[0, 0])
 
     def _sample_move(pos, legal, white_to_move):
@@ -180,7 +182,7 @@ def _collect_worker(args: tuple) -> list[tuple]:
                     [compute_features(t) for t in all_raw]
                 ).astype(_np.float32)
                 with torch.no_grad():
-                    vals = teacher(torch.from_numpy(feats)).squeeze(1).tolist()
+                    vals = teacher(torch.from_numpy(feats).to(eval_device)).squeeze(1).tolist()
                 cache: dict[int, float] = {}
                 for h, v in zip(all_hashes, vals):
                     cache[h] = v          # deduplicates transpositions automatically
@@ -233,7 +235,7 @@ def _split(n: int, k: int) -> list[int]:
 
 def collect_data(n_games: int, depth: int, n_workers: int,
                  teacher_ckpt: str, book_path: str, book_max_ply: int,
-                 temperature: float) -> list[tuple]:
+                 temperature: float, device: str = "cpu") -> list[tuple]:
     batches  = _split(n_games, n_workers)
     root_str = str(_PROJECT_ROOT)
     all_data: list[tuple] = []
@@ -241,7 +243,7 @@ def collect_data(n_games: int, depth: int, n_workers: int,
     with ProcessPoolExecutor(max_workers=n_workers) as pool:
         futs = [pool.submit(_collect_worker,
                             (b, depth, root_str, teacher_ckpt,
-                             book_path, book_max_ply, temperature))
+                             book_path, book_max_ply, temperature, device))
                 for b in batches]
         for fut in as_completed(futs):
             all_data.extend(fut.result())
@@ -333,7 +335,7 @@ def run_training(cfg: dict, save_ckpts: bool = True) -> tuple:
         for it in range(n_iters):
             t0   = time.time()
             data = collect_data(n_games, depth, n_workers, teacher_ckpt,
-                               book_path, book_max_ply, temperature)
+                               book_path, book_max_ply, temperature, device)
             loss = train_epoch(net, optimizer, data, batch_size, device)
 
             step    += 1
