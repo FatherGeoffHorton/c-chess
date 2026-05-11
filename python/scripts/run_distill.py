@@ -67,7 +67,7 @@ FIELDS = [
     ("lr",         "Learning rate",                                 "float"),
     ("n_workers",  "Parallel workers  (0 = auto)",                  "int"),
     ("device",     "Device  (blank=auto, cpu, gpu)",                "str"),
-    ("seed_ckpt",  "Seed checkpoint for round 1  (blank=new)",      "opt_path"),
+    ("seed_ckpt",  "Student starting weights  (blank=fresh)",        "opt_path"),
     ("book",        "Opening book  (.bin, blank = none)",            "opt_path"),
     ("book_max_ply","Max plies to use book",                        "int"),
     ("temperature", "Move sampling temperature  (0 = greedy)",      "float"),
@@ -104,7 +104,10 @@ def run_distillation(cfg: dict) -> None:
     print(f"{'═' * W}")
 
     for r in range(n_rounds):
-        teacher       = current_ckpt
+        # Round 1 always uses the C++ heuristic as teacher so that seed_ckpt
+        # only controls the student's starting weights, not the teacher signal.
+        # Subsequent rounds use the previous round's output as teacher.
+        teacher       = current_ckpt if r > 0 else ""
         teacher_label = Path(teacher).name if teacher else "heuristic"
         student_label = Path(current_ckpt).name if current_ckpt else "fresh"
 
