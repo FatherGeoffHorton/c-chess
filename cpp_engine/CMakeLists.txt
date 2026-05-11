@@ -27,16 +27,22 @@ if(CMAKE_CROSSCOMPILING AND CMAKE_SYSTEM_NAME STREQUAL "Windows")
     target_link_directories(chess_engine PRIVATE "${WIN_PYTHON_PREFIX}/libs")
     target_link_libraries(chess_engine PRIVATE python311)
 
-    # Statically bundle the MinGW C/C++ and threading runtimes so the .pyd
-    # has no dependency on MinGW DLLs that won't exist on the Windows machine.
-    target_link_options(chess_engine PRIVATE
-        -static-libgcc
-        -static-libstdc++
-        -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic)
+    # Statically link libgcc and libstdc++.
+    # libwinpthread cannot be fully statically absorbed — ship the DLL instead.
+    target_link_options(chess_engine PRIVATE -static-libgcc -static-libstdc++)
 
     set_target_properties(chess_engine PROPERTIES
         PREFIX  ""
         SUFFIX  ".pyd"
+    )
+
+    # Copy libwinpthread-1.dll next to the .pyd so Windows finds it on load.
+    set(_MINGW_BIN /usr/x86_64-w64-mingw32/sys-root/mingw/bin)
+    add_custom_command(TARGET chess_engine POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${_MINGW_BIN}/libwinpthread-1.dll"
+            "${CMAKE_SOURCE_DIR}/python/engine/libwinpthread-1.dll"
+        COMMENT "Copying libwinpthread-1.dll to python/engine/"
     )
 
 else()
