@@ -2,6 +2,15 @@
 Notes.txt — Running log of modifications, bug fixes, and experiments
 ================================================================================
 
+2026-05-11  Add run_retrograde.py — retrograde self-play training
+    - Agent plays itself at depth 4 (two-pass batch GPU eval, same protocol
+      as run_imitation_train).  Draws and MAX_PLIES games discarded.
+    - Label: outcome_stm × γ^(plies_from_terminal).  γ configurable
+      (recommended 0.97–0.99, default 0.98), displayed in TUI prompt.
+    - retrograde_latest.pt updated after every iteration so workers always
+      use fresh weights; numbered retrograde_NNNNNN.pt saved every ckpt_every.
+    - CSV: iter, n_games, n_decisive, n_samples, train_loss, elapsed_s, ckpt.
+
 2026-05-11  Fix zombie Stockfish processes on interrupt
     - StockfishPlayer now has __del__ → close(), ensuring the subprocess is
       killed when the player object is GC'd (e.g. when a worker process exits).

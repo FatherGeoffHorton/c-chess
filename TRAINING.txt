@@ -334,6 +334,34 @@ book_max_ply int       20        Max plies to use book
 temperature  float     0.5       Move sampling temperature (0 = greedy)
 
 ────────────────────────────────────────────────────────────────────────────────
+python/scripts/run_retrograde.py
+────────────────────────────────────────────────────────────────────────────────
+Train ValueNet via retrograde self-play.  The agent plays itself at depth D;
+only decisive games are kept.  Each position is labeled with the game outcome
+from the side-to-move's perspective, decayed by γ^(plies_from_terminal).
+
+γ < 1 down-weights positions far from the end where imprecise play may have
+influenced the result.  After each iteration the network is saved to
+retrograde_latest.pt so the next iteration's workers use fresh weights.
+Numbered checkpoints saved every ckpt_every iterations.
+
+Field        Type      Default                              Description
+──────────── ───────── ──────────────────────────────────── ──────────────────────────────────────
+depth        int       4                                    AB search depth
+n_games      int       100                                  Games per iteration
+n_iters      int       50                                   Training iterations
+ckpt_every   int       10                                   Save checkpoint every N iters
+batch_size   int       512                                  Mini-batch size
+lr           float     0.001                                Learning rate
+gamma        float     0.98                                 Retrograde decay per ply (0.97–0.99)
+n_workers    int       0                                    Parallel workers (0 = auto)
+device       str       (blank)                              cpu / gpu / blank = auto
+ckpt         opt_path  models/checkpoints/value_latest.pt  Checkpoint to resume (blank = new)
+book         opt_path  gm2001.bin                           Opening book (.bin, blank = none)
+book_max_ply int       20                                   Max plies to use book
+temperature  float     0.5                                  Move sampling temperature (0 = greedy)
+
+────────────────────────────────────────────────────────────────────────────────
 python/scripts/run_auto_eval.py  (headless — called by autoeval.sh)
 ────────────────────────────────────────────────────────────────────────────────
 Play a fixed-size match against Stockfish and append one row to logs/auto_eval.csv.
