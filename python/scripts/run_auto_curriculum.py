@@ -183,7 +183,7 @@ def main() -> None:
     from training.value_net import ValueNet
 
     device        = resolve_device(cfg["device"] or None)
-    n_workers     = int(cfg["n_workers"]) or max(1, (os.cpu_count() or 2) // 2)
+    n_workers     = int(cfg["n_workers"]) or min(4, os.cpu_count() or 2)
     _ctx          = multiprocessing.get_context("spawn")
     steps         = int(cfg["train_steps"])
     batch_size    = int(cfg["batch_size"])

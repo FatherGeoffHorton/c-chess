@@ -194,7 +194,7 @@ def game_to_pgn(game: dict, game_num: int) -> str:
 
 def run_match(cfg: dict) -> None:
     n         = int(cfg["n_games"])
-    n_workers = int(cfg.get("n_workers", 0)) or min(max(1, (os.cpu_count() or 2) // 2), n)
+    n_workers = int(cfg.get("n_workers", 0)) or min(4, os.cpu_count() or 2, n)
     n_workers = min(n_workers, n)
 
     pgn_path = Path(cfg["pgn_out"])

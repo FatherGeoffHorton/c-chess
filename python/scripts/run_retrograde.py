@@ -314,7 +314,7 @@ def run_training(cfg: dict) -> None:
     batch_size   = int(cfg["batch_size"])
     lr           = float(cfg["lr"])
     gamma        = float(cfg["gamma"])
-    n_workers    = int(cfg.get("n_workers", 0)) or max(1, (os.cpu_count() or 2) // 2)
+    n_workers    = int(cfg.get("n_workers", 0)) or min(4, os.cpu_count() or 2)
     device       = resolve_device(cfg.get("device") or None)
     ckpt_path    = cfg.get("ckpt", "").strip()
     book_path    = cfg.get("book", "").strip()
