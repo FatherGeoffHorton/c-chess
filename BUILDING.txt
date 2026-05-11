@@ -79,9 +79,26 @@ Cross-compile for Windows x86-64 (from Fedora / WSL2)
 Produces chess_engine.pyd — drop it into the Windows conda AI env and run all
 Python scripts natively on Windows (full RAM, GPU access, no WSL2 limits).
 
-Step 1 — Install the MinGW-w64 cross toolchain (one-time):
+Note: .cmake files are excluded from Syncthing sync.  Run Step 1b once on
+each Fedora machine to create the toolchain file manually.
+
+Step 1a — Install the MinGW-w64 cross toolchain (one-time):
 
   sudo dnf install mingw64-gcc-c++ mingw64-winpthreads-static
+
+Step 1b — Create the toolchain file (one-time, not synced):
+
+  cat > /path/to/c-chess/cmake/toolchain-mingw64.cmake << 'EOF'
+  set(CMAKE_SYSTEM_NAME      Windows)
+  set(CMAKE_SYSTEM_PROCESSOR AMD64)
+  set(CMAKE_C_COMPILER   x86_64-w64-mingw32-gcc)
+  set(CMAKE_CXX_COMPILER x86_64-w64-mingw32-g++)
+  set(CMAKE_RC_COMPILER  x86_64-w64-mingw32-windres)
+  set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
+  set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
+  set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
+  set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)
+  EOF
 
 Step 2 — Locate the Windows conda AI environment.
 
