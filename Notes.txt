@@ -2,6 +2,20 @@
 Notes.txt — Running log of modifications, bug fixes, and experiments
 ================================================================================
 
+2026-05-11  Add MinGW-w64 cross-compilation (Fedora → Windows .pyd)
+    - cmake/toolchain-mingw64.cmake: sets CMAKE_SYSTEM_NAME Windows,
+      x86_64-w64-mingw32-g++ compiler, correct FIND_ROOT_PATH modes.
+    - CMakeLists.txt: when cross-compiling, sets PYBIND11_NOPYTHON=ON to
+      suppress Python auto-detection (can't run Windows interpreter on Linux).
+    - cpp_engine/CMakeLists.txt: conditional — native builds use
+      pybind11_add_module as before; cross-builds wire pybind11 headers +
+      python311.lib manually via raw MODULE target, static-link libgcc/
+      libstdc++/winpthread so .pyd has no external DLL dependencies.
+    - BUILDING.txt: cross-compile section updated; WSL2 can point directly
+      at /mnt/c/.../envs/AI — no header copying needed.
+    - Build: cmake -B build-win -DCMAKE_TOOLCHAIN_FILE=cmake/toolchain-mingw64.cmake
+             -DWIN_PYTHON_PREFIX=/mnt/c/Users/YOU/miniconda3/envs/AI
+
 2026-05-11  Fix WSL2 OOM shutdown — cap auto-worker count to 4
     - dmesg showed hv_balloon limit = 12 GB, panic=-1 (VM restarts on panic).
       With n_workers=0, auto selected os.cpu_count()=16; 16 PyTorch workers

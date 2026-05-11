@@ -23,6 +23,17 @@ FetchContent_Declare(
     GIT_TAG        v2.12.0
     GIT_SHALLOW    TRUE
 )
+
+if(CMAKE_CROSSCOMPILING AND CMAKE_SYSTEM_NAME STREQUAL "Windows")
+    if(NOT WIN_PYTHON_PREFIX)
+        message(FATAL_ERROR
+            "Cross-compilation requires -DWIN_PYTHON_PREFIX=<conda AI env root>\n"
+            "Example (WSL2): -DWIN_PYTHON_PREFIX=/mnt/c/Users/you/miniconda3/envs/AI")
+    endif()
+    # Suppress pybind11's Python search — Python is wired manually in cpp_engine
+    set(PYBIND11_NOPYTHON ON CACHE BOOL "" FORCE)
+endif()
+
 FetchContent_MakeAvailable(pybind11)
 
 add_subdirectory(cpp_engine)

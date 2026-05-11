@@ -56,8 +56,7 @@ Prerequisites (if not already installed):
 
 cd /path/to/c-chess
 
-conda run -n AI cmake -B build \
-    -DPYTHON_EXECUTABLE=$(conda run -n AI python -c "import sys;print(sys.executable)")
+conda run -n AI cmake -B build -DPYTHON_EXECUTABLE=$(conda run -n AI python -c "import sys;print(sys.executable)")
 
 conda run -n AI cmake --build build
 
@@ -74,30 +73,28 @@ path: conda run -p /path/to/envs/AI ...
 
 
 ────────────────────────────────────────────────────────────────────────────────
-Cross-compile for Windows x86-64 (from Fedora)
+Cross-compile for Windows x86-64 (from Fedora / WSL2)
 ────────────────────────────────────────────────────────────────────────────────
 
-This produces chess_engine.cp311-win_amd64.pyd for use on a Windows machine
-that has Python 3.11 and the conda AI environment.
+Produces chess_engine.pyd — drop it into the Windows conda AI env and run all
+Python scripts natively on Windows (full RAM, GPU access, no WSL2 limits).
 
-Step 1 — Install the MinGW-w64 cross toolchain:
+Step 1 — Install the MinGW-w64 cross toolchain (one-time):
 
   sudo dnf install mingw64-gcc-c++ mingw64-winpthreads-static
 
-Step 2 — Obtain Windows Python 3.11 headers and import library:
+Step 2 — Locate the Windows conda AI environment.
 
-  a. Download the Windows installer (NOT the embeddable zip) from python.org:
-       https://www.python.org/downloads/windows/
-     Choose "Windows installer (64-bit)" for Python 3.11.x.
+  From WSL2 the Windows filesystem is mounted at /mnt/c/, so no copying is
+  needed.  Find the env root:
 
-  b. Install it under Wine or extract with 7-Zip/innoextract, then copy the
-     resulting directory (containing include/ and libs/) to Fedora, e.g.:
-       ~/win-python311/
-         include/Python.h  ...
-         libs/python311.lib
+    ls /mnt/c/Users/$(cmd.exe /c "echo %USERNAME%" 2>/dev/null | tr -d '\r')/miniconda3/envs/AI/include/Python.h
 
-  Alternatively, if you have a Windows machine with Python 3.11 already
-  installed, copy C:\Python311\include\ and C:\Python311\libs\ over.
+  Or just check /mnt/c/Users/<your-windows-username>/miniconda3/envs/AI/
+
+  The env root must contain:
+    include/Python.h          (headers)
+    libs/python311.lib        (import library)
 
 Step 3 — Configure and build:
 
@@ -105,18 +102,21 @@ Step 3 — Configure and build:
 
   cmake -B build-win \
       -DCMAKE_TOOLCHAIN_FILE=cmake/toolchain-mingw64.cmake \
-      -DWIN_PYTHON_PREFIX=$HOME/win-python311
+      -DWIN_PYTHON_PREFIX=/mnt/c/Users/YOU/miniconda3/envs/AI
 
   cmake --build build-win
 
-  Output: python/engine/chess_engine.cp311-win_amd64.pyd
+  Output: python/engine/chess_engine.pyd
 
 Step 4 — Deploy to Windows:
 
-  Copy python/engine/chess_engine.cp311-win_amd64.pyd to the Windows machine's
-  c-chess/python/engine/ directory.  No other C++ runtime files are needed if
-  the Windows conda AI env has the MinGW runtime (or link statically with
-  -static-libgcc -static-libstdc++, which the toolchain file enables by default).
+  The output already lands in python/engine/.  If the repo is on a shared
+  drive visible from both WSL2 and Windows, nothing extra is needed.
+  Otherwise copy python/engine/chess_engine.pyd to the Windows machine's
+  c-chess/python/engine/ directory.
+
+  No MinGW DLL dependencies — libgcc, libstdc++, and winpthread are all
+  statically linked into the .pyd.
 
 Note: FetchContent runs on the Fedora host during configure; it downloads the
 Disservin and pybind11 headers into build-win/_deps/.  No network access
