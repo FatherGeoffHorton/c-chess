@@ -245,7 +245,7 @@ def run_elo_estimate(cfg: dict) -> None:
     SF_MIN = 1320
     levels = sorted({max(lv, SF_MIN) for lv in levels})
 
-    auto_workers = os.cpu_count() or 2
+    auto_workers = max(1, (os.cpu_count() or 2) // 2)
     workers      = int(cfg["n_workers"]) or auto_workers
     workers      = min(workers, n)
 

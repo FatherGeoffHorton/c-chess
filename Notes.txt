@@ -2,6 +2,17 @@
 Notes.txt — Running log of modifications, bug fixes, and experiments
 ================================================================================
 
+2026-05-11  Fix WSL2 OOM shutdown — cap auto-worker count to cpu_count // 2
+    - dmesg showed hv_balloon limit = 12 GB, panic=-1 (VM restarts on panic).
+      With n_workers=0, auto selected os.cpu_count()=16; 16 PyTorch workers
+      × ~400 MB each = ~6.4 GB just for process overhead, triggering OOM.
+    - Fixed in all five parallel scripts (run_retrograde, run_imitation_train,
+      run_auto_curriculum, run_elo_estimate, run_match): auto now uses
+      max(1, cpu_count // 2), giving 8 workers on 16-core machine (~3.2 GB
+      overhead), leaving sufficient headroom.
+    - Users can override with n_workers in the TUI; or increase WSL2 memory
+      by adding %USERPROFILE%\.wslconfig: [wsl2] / memory=24GB.
+
 2026-05-11  Add run_retrograde.py — retrograde self-play training
     - Agent plays itself at depth 4 (two-pass batch GPU eval, same protocol
       as run_imitation_train).  Draws and MAX_PLIES games discarded.
