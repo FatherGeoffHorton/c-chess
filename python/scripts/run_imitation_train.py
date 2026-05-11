@@ -348,7 +348,9 @@ def run_training(cfg: dict) -> list[dict]:
                 _torch.save({"model": net.state_dict(),
                              "hidden": list(net.hidden),
                              "cycle": step}, ckpt_out)
-                shutil.copy2(ckpt_out, CKPT_DIR / "imitation_latest.pt")
+                _latest = CKPT_DIR / "imitation_latest.pt"
+                _latest.unlink(missing_ok=True)
+                shutil.copy2(ckpt_out, _latest)
                 ckpt_name = ckpt_out.name
             else:
                 ckpt_name = ""

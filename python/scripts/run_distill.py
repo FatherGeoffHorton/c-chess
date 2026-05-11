@@ -131,7 +131,9 @@ def run_distillation(cfg: dict) -> None:
         round_out = CKPT_DIR / f"distill_r{r+1:02d}.pt"
         shutil.copy2(actual, round_out)
 
-        shutil.copy2(round_out, CKPT_DIR / "distill_latest.pt")
+        _dl = CKPT_DIR / "distill_latest.pt"
+        _dl.unlink(missing_ok=True)
+        shutil.copy2(round_out, _dl)
 
         t_str = (f"{elapsed:.0f}s" if elapsed < 60
                  else f"{int(elapsed) // 60}m{int(elapsed) % 60:02d}s")
