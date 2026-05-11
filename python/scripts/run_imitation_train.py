@@ -20,6 +20,7 @@ import os
 import shutil
 import sys
 import time
+import multiprocessing
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 
@@ -81,8 +82,7 @@ def _collect_worker(args: tuple) -> list[tuple]:
     score is used directly as the label (round 1 / baseline behaviour).
     """
     n_games, depth, project_root, teacher_ckpt, book_path, book_max_ply, temperature, device = args
-    # MPS cannot be used in forked worker processes; fall back to CPU.
-    eval_device = "cpu" if device == "mps" else device
+    eval_device = device
     import math as _math
     import numpy as _np
     from pathlib import Path as _Path
@@ -240,7 +240,8 @@ def collect_data(n_games: int, depth: int, n_workers: int,
     root_str = str(_PROJECT_ROOT)
     all_data: list[tuple] = []
     n_done   = 0
-    with ProcessPoolExecutor(max_workers=n_workers) as pool:
+    ctx = multiprocessing.get_context("spawn")
+    with ProcessPoolExecutor(max_workers=n_workers, mp_context=ctx) as pool:
         futs = [pool.submit(_collect_worker,
                             (b, depth, root_str, teacher_ckpt,
                              book_path, book_max_ply, temperature, device))
