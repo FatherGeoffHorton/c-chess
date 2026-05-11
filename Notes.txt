@@ -2,6 +2,15 @@
 Notes.txt — Running log of modifications, bug fixes, and experiments
 ================================================================================
 
+2026-05-11  Distillation: use neural net teacher from round 1
+    - Previously round 1 forced a blank teacher (C++ heuristic), meant to
+      separate seed_ckpt's role as student weights from the teacher signal.
+      That restriction was added before the two-pass batch GPU eval and the
+      engine's atanh×600 conversion existed.  With both now in place, using
+      a neural net as teacher is safe and necessary: if seed_ckpt is already
+      stronger than the heuristic, training on heuristic labels degrades it.
+    - teacher = current_ckpt for all rounds (blank only when no seed_ckpt).
+
 2026-05-11  Distillation fixes: sampling speed + CSV logging
     - _sample_move in _collect_worker now always uses the C++ heuristic
       (pos.evaluate()) for move sampling, even when a teacher is present.

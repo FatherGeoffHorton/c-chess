@@ -104,10 +104,7 @@ def run_distillation(cfg: dict) -> None:
     print(f"{'═' * W}")
 
     for r in range(n_rounds):
-        # Round 1 always uses the C++ heuristic as teacher so that seed_ckpt
-        # only controls the student's starting weights, not the teacher signal.
-        # Subsequent rounds use the previous round's output as teacher.
-        teacher       = current_ckpt if r > 0 else ""
+        teacher       = current_ckpt  # blank only if no seed_ckpt was given
         teacher_label = Path(teacher).name if teacher else "heuristic"
         student_label = Path(current_ckpt).name if current_ckpt else "fresh"
 
