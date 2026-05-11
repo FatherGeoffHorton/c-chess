@@ -2,6 +2,7 @@
 utils.py — Shared utilities: device resolution, directory setup, logging.
 """
 import platform
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import torch
@@ -45,3 +46,10 @@ def resolve_device(cfg_device: str | None) -> str:
 def ensure_dirs():
     for d in (LOG_DIR, CKPT_DIR, EXPORT_DIR, CONFIG_DIR):
         d.mkdir(parents=True, exist_ok=True)
+
+
+def kill_pool(pool: ProcessPoolExecutor) -> None:
+    """Cancel pending futures, terminate worker processes, return immediately."""
+    pool.shutdown(wait=False, cancel_futures=True)
+    for proc in getattr(pool, '_processes', {}).values():
+        proc.terminate()

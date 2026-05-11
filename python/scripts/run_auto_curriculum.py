@@ -16,6 +16,7 @@ from __future__ import annotations
 import csv
 import json
 import math
+import multiprocessing
 import os
 import sys
 import time
@@ -30,7 +31,7 @@ sys.path.insert(0, str(_PYTHON_ROOT))
 
 from core.config_tui         import run_config_tui
 from core.sf_eval_worker     import play_game as _sf_play_game
-from core.utils              import CONFIG_DIR, LOG_DIR, ensure_dirs, resolve_device
+from core.utils              import CONFIG_DIR, LOG_DIR, ensure_dirs, kill_pool, resolve_device
 from training.value_features import collect_sf_eval_samples
 from training.value_net      import save_checkpoint, train_value_steps
 
@@ -183,6 +184,7 @@ def main() -> None:
 
     device        = resolve_device(cfg["device"] or None)
     n_workers     = int(cfg["n_workers"]) or (os.cpu_count() or 2)
+    _ctx          = multiprocessing.get_context("spawn")
     steps         = int(cfg["train_steps"])
     batch_size    = int(cfg["batch_size"])
     n_games       = int(cfg["games_per_cycle"])
@@ -251,9 +253,10 @@ def main() -> None:
                 )
 
                 samples: list = []
-                with ProcessPoolExecutor(max_workers=n_workers) as pool:
-                    futs       = {pool.submit(_sf_play_game, i, *game_args): i
-                                  for i in range(n_games)}
+                pool = ProcessPoolExecutor(max_workers=n_workers, mp_context=_ctx)
+                futs = {pool.submit(_sf_play_game, i, *game_args): i
+                        for i in range(n_games)}
+                try:
                     done_count = 0
                     for fut in as_completed(futs):
                         done_count += 1
@@ -264,11 +267,17 @@ def main() -> None:
                             traceback.print_exc(file=sys.stderr)
                             for f in futs:
                                 f.cancel()
+                            kill_pool(pool)
                             raise
                         samples.extend(collect_sf_eval_samples(game))
                         _set_progress(
                             line2=f"[{_bar(done_count, n_games)}] {done_count}/{n_games} games",
                         )
+                except KeyboardInterrupt:
+                    kill_pool(pool)
+                    raise
+                finally:
+                    pool.shutdown(wait=False)
 
                 _replay.append(samples)
                 all_samples = [s for cyc in _replay for s in cyc]
@@ -295,11 +304,12 @@ def main() -> None:
             )
 
             wins = draws = losses = 0
-            with ProcessPoolExecutor(max_workers=n_workers,
-                                     initializer=_ml_init,
-                                     initargs=ml_init_args) as pool:
-                futs = [pool.submit(_ml_play_game, i, max_moves)
-                        for i in range(match_games)]
+            pool = ProcessPoolExecutor(max_workers=n_workers, mp_context=_ctx,
+                                       initializer=_ml_init,
+                                       initargs=ml_init_args)
+            futs = [pool.submit(_ml_play_game, i, max_moves)
+                    for i in range(match_games)]
+            try:
                 for fut in as_completed(futs):
                     try:
                         game = fut.result()
@@ -328,6 +338,11 @@ def main() -> None:
                     if (pts + rem) / match_games < win_threshold:   # can't reach threshold
                         for f in futs: f.cancel()
                         break
+            except KeyboardInterrupt:
+                kill_pool(pool)
+                raise
+            finally:
+                pool.shutdown(wait=False)
 
             total_pts = wins + draws * 0.5
             total_gms = wins + draws + losses

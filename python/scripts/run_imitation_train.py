@@ -30,7 +30,7 @@ sys.path.insert(0, str(_PROJECT_ROOT))
 sys.path.insert(0, str(_PYTHON_ROOT))
 
 from core.config_tui import run_config_tui
-from core.utils import LOG_DIR, CKPT_DIR, CONFIG_DIR, resolve_device, ensure_dirs
+from core.utils import LOG_DIR, CKPT_DIR, CONFIG_DIR, kill_pool, resolve_device, ensure_dirs
 
 CONFIG_FILE = CONFIG_DIR / "run_imitation_train.json"
 MAX_PLIES   = 200
@@ -230,12 +230,13 @@ def collect_data(n_games: int, depth: int, n_workers: int,
     root_str = str(_PROJECT_ROOT)
     all_data: list[tuple] = []
     n_done   = 0
-    ctx = multiprocessing.get_context("spawn")
-    with ProcessPoolExecutor(max_workers=n_workers, mp_context=ctx) as pool:
-        futs = [pool.submit(_collect_worker,
-                            (b, depth, root_str, teacher_ckpt,
-                             book_path, book_max_ply, temperature, device))
-                for b in batches]
+    ctx  = multiprocessing.get_context("spawn")
+    pool = ProcessPoolExecutor(max_workers=n_workers, mp_context=ctx)
+    futs = [pool.submit(_collect_worker,
+                        (b, depth, root_str, teacher_ckpt,
+                         book_path, book_max_ply, temperature, device))
+            for b in batches]
+    try:
         for fut in as_completed(futs):
             all_data.extend(fut.result())
             n_done += 1
@@ -243,6 +244,11 @@ def collect_data(n_games: int, depth: int, n_workers: int,
             bar    = "█" * filled + "░" * (20 - filled)
             print(f"\r  [{bar}] {n_done}/{len(batches)} batches  "
                   f"({len(all_data)} pos)\033[K", end="", flush=True)
+    except KeyboardInterrupt:
+        kill_pool(pool)
+        raise
+    finally:
+        pool.shutdown(wait=False)
     print(f"\r  {len(all_data)} positions from {n_games} games{' ' * 30}")
     return all_data
 

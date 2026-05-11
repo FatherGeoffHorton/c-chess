@@ -25,7 +25,7 @@ sys.path.insert(0, str(_PROJECT_ROOT))
 sys.path.insert(0, str(_PYTHON_ROOT))
 
 from core.config_tui import run_config_tui
-from core.utils import LOG_DIR, CONFIG_DIR, ensure_dirs
+from core.utils import LOG_DIR, CONFIG_DIR, ensure_dirs, kill_pool
 
 # ── Config ────────────────────────────────────────────────────────────────────
 
@@ -222,11 +222,12 @@ def run_match(cfg: dict) -> None:
     name_a = name_b = ""
 
     try:
-        ctx = multiprocessing.get_context("spawn")
-        with ProcessPoolExecutor(max_workers=n_workers, mp_context=ctx,
-                                 initializer=_init_worker,
-                                 initargs=(str(_PROJECT_ROOT), json.dumps(cfg_w))) as pool:
-            futs = {pool.submit(_play_game_worker, i): i for i in range(n)}
+        ctx  = multiprocessing.get_context("spawn")
+        pool = ProcessPoolExecutor(max_workers=n_workers, mp_context=ctx,
+                                   initializer=_init_worker,
+                                   initargs=(str(_PROJECT_ROOT), json.dumps(cfg_w)))
+        futs = {pool.submit(_play_game_worker, i): i for i in range(n)}
+        try:
             for fut in as_completed(futs):
                 try:
                     game = fut.result()
@@ -268,6 +269,11 @@ def run_match(cfg: dict) -> None:
                     "plies":      game["plies"],
                     "duration_s": f"{game['duration_s']:.2f}",
                 })
+        except KeyboardInterrupt:
+            kill_pool(pool)
+            raise
+        finally:
+            pool.shutdown(wait=False)
 
     except KeyboardInterrupt:
         print("\n  Interrupted.")

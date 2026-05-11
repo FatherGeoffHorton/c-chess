@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import math
+import multiprocessing
 import os
 import sys
 import time
@@ -23,7 +24,7 @@ sys.path.insert(0, str(_PROJECT_ROOT))
 sys.path.insert(0, str(_PROJECT_ROOT / "python"))
 
 from core.config_tui import run_config_tui
-from core.utils import CONFIG_DIR, ensure_dirs
+from core.utils import CONFIG_DIR, ensure_dirs, kill_pool
 
 # ── Config ────────────────────────────────────────────────────────────────────
 
@@ -191,38 +192,40 @@ def _run_level(sf_elo: int, n: int, workers: int,
     t0 = time.time()
     _hud(sf_elo, n, w, d, l, t0)
 
-    with ProcessPoolExecutor(max_workers=workers) as pool:
-        futures = {pool.submit(_game_worker, *args): i for i, args in enumerate(worker_args)}
-        try:
-            for future in as_completed(futures):
-                pts = future.result()
-                if pts == 1.0:
-                    w += 1
-                elif pts == 0.0:
-                    l += 1
-                else:
-                    d += 1
+    ctx  = multiprocessing.get_context("spawn")
+    pool = ProcessPoolExecutor(max_workers=workers, mp_context=ctx)
+    futures = {pool.submit(_game_worker, *args): i for i, args in enumerate(worker_args)}
+    try:
+        for future in as_completed(futures):
+            pts = future.result()
+            if pts == 1.0:
+                w += 1
+            elif pts == 0.0:
+                l += 1
+            else:
+                d += 1
 
-                _hud(sf_elo, n, w, d, l, t0)
+            _hud(sf_elo, n, w, d, l, t0)
 
-                # Statistical early termination via Wilson score CI.
-                # Require at least 10 games before checking to avoid noise.
-                if w + d + l >= 10:
-                    if _wilson_lower(w, d, l, z) > 0.5:
-                        stop_reason = "pass"
-                        for f in futures:
-                            f.cancel()
-                        break
-                    if _wilson_upper(w, d, l, z) < 0.5:
-                        stop_reason = "fail"
-                        for f in futures:
-                            f.cancel()
-                        break
+            # Statistical early termination via Wilson score CI.
+            # Require at least 10 games before checking to avoid noise.
+            if w + d + l >= 10:
+                if _wilson_lower(w, d, l, z) > 0.5:
+                    stop_reason = "pass"
+                    for f in futures:
+                        f.cancel()
+                    break
+                if _wilson_upper(w, d, l, z) < 0.5:
+                    stop_reason = "fail"
+                    for f in futures:
+                        f.cancel()
+                    break
 
-        except KeyboardInterrupt:
-            for f in futures:
-                f.cancel()
-            raise
+    except KeyboardInterrupt:
+        kill_pool(pool)
+        raise
+    finally:
+        pool.shutdown(wait=False)
 
     played = w + d + l
     score  = (w + 0.5 * d) / played if played else 0.0

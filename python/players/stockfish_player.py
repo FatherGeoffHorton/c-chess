@@ -68,3 +68,10 @@ class StockfishPlayer(Player):
         except Exception:
             self._proc.kill()
         self._proc = None
+
+    def __del__(self) -> None:
+        if self._proc is not None:
+            try:
+                self.close()
+            except Exception:
+                pass

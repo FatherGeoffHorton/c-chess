@@ -2,6 +2,19 @@
 Notes.txt — Running log of modifications, bug fixes, and experiments
 ================================================================================
 
+2026-05-11  Fix zombie Stockfish processes on interrupt
+    - StockfishPlayer now has __del__ → close(), ensuring the subprocess is
+      killed when the player object is GC'd (e.g. when a worker process exits).
+    - ml_vs_sf.init_worker registers an atexit handler to close the persistent
+      StockfishPlayer before the worker process exits.
+    - core/utils.py: added kill_pool(pool) — cancels pending futures, sends
+      SIGTERM to all worker processes, returns immediately.
+    - run_auto_curriculum, run_imitation_train, run_match, run_elo_estimate:
+      replaced "with ProcessPoolExecutor" with explicit pool management.
+      KeyboardInterrupt now calls kill_pool() instead of hanging in
+      shutdown(wait=True) while workers are blocked on Stockfish I/O.
+    - All four scripts now also pass mp_context=spawn where missing.
+
 2026-05-11  Distillation: use neural net teacher from round 1
     - Previously round 1 forced a blank teacher (C++ heuristic), meant to
       separate seed_ckpt's role as student weights from the teacher signal.

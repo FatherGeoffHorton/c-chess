@@ -15,12 +15,23 @@ Usage:
 """
 from __future__ import annotations
 
+import atexit
 import math
 import sys
 from pathlib import Path
 
 _worker_agent = None
 _worker_sf    = None
+
+
+def _cleanup_sf() -> None:
+    global _worker_sf
+    if _worker_sf is not None:
+        try:
+            _worker_sf.close()
+        except Exception:
+            pass
+        _worker_sf = None
 
 
 def init_worker(project_root: str, ckpt_path: str, ab_depth: int,
@@ -37,6 +48,7 @@ def init_worker(project_root: str, ckpt_path: str, ab_depth: int,
         agent = BookPlayer(agent, book_path, max_ply=book_max_ply)
     _worker_agent = agent
     _worker_sf    = StockfishPlayer(elo=sf_elo, time_ms=sf_time_ms)
+    atexit.register(_cleanup_sf)
 
 
 def play_game(game_idx: int, max_moves: int) -> dict:
