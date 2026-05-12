@@ -2,6 +2,14 @@
 Notes.txt — Running log of modifications, bug fixes, and experiments
 ================================================================================
 
+2026-05-12  run_retrograde: worker checkpoint cache + larger chunk_size
+    - _worker_cache (module-level dict, per-process) caches the loaded net keyed
+      on (ckpt_path, mtime).  Futures within the same iteration reuse the cached
+      net; a changed file is detected cheaply via os.path.getmtime.
+    - chunk_size raised from n_decisive_target//10 to n_decisive_target//3
+      (~3x).  At 30% decisive rate, max overshoot remains ~30 games.
+      Larger chunks = larger GPU leaf batches = better device utilisation.
+
 2026-05-12  run_retrograde: fix resignation threshold and batching overshoot
     - resign_threshold raised 900→1500 cp, resign_consec raised 4→8 plies.
       At depth=2+temperature, hanging a single piece trivially triggered the

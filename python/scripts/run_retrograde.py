@@ -79,6 +79,11 @@ FIELDS = [
 
 # ── Worker ────────────────────────────────────────────────────────────────────
 
+# Per-process checkpoint cache: avoids reloading weights on every future call
+# within an iteration.  Keyed on (path, mtime) so a new file is detected.
+_worker_cache: dict = {}
+
+
 def _retrograde_worker(args: tuple) -> tuple[list[tuple], int]:
     """Play n_games of self-play; return (data, n_decisive).
 
@@ -115,8 +120,13 @@ def _retrograde_worker(args: tuple) -> tuple[list[tuple], int]:
     if ckpt_path:
         import torch
         from training.value_net import load_checkpoint
-        net, _ = load_checkpoint(ckpt_path, device)
-        net.eval()
+        cache_key = (ckpt_path, os.path.getmtime(ckpt_path))
+        if cache_key not in _worker_cache:
+            _worker_cache.clear()   # discard stale entry
+            loaded, _ = load_checkpoint(ckpt_path, device)
+            loaded.eval()
+            _worker_cache[cache_key] = loaded
+        net = _worker_cache[cache_key]
 
     def _sample_move(pos, legal, white_to_move):
         scores = []
@@ -262,7 +272,7 @@ def collect_data(n_decisive_target: int, depth: int, n_workers: int, ckpt_path: 
 
     Returns (data, n_decisive, n_total).
     """
-    chunk_size = max(5, n_decisive_target // 10)  # games per submitted batch
+    chunk_size = max(5, n_decisive_target // 3)   # games per submitted batch
     n_inflight = n_workers                        # keep exactly n_workers futures running
     root_str   = str(_PROJECT_ROOT)
     all_data:  list[tuple] = []
