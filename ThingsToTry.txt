@@ -1,0 +1,70 @@
+================================================================================
+ThingsToTry.txt — Promising ideas not yet implemented
+================================================================================
+
+────────────────────────────────────────────────────────────────────────────────
+Retrograde self-play training
+────────────────────────────────────────────────────────────────────────────────
+
+Motivation: current distillation depends on the teacher being stronger than the
+student.  This approach eliminates the teacher entirely, using game outcomes
+(win/loss) as ground truth labels.
+
+Algorithm:
+  1. Pretrain the agent via imitation (establishes basic competence, reduces
+     blunder noise in self-play).
+  2. Play the agent against itself.  Discard all drawn games.
+  3. In each decisive game, extract all positions from (game_length - D) onward
+     (i.e., D plies from the terminal).  Label each with the game outcome
+     (+1 win / -1 loss from White's POV).
+  4. Train the network on these positions until loss converges ("learned
+     sufficiently").
+  5. Increase D by 1 (or a small step) and repeat from step 2.
+
+Why it works:
+  - In a decisive game between two competent agents, a position that is D plies
+    from the end is genuinely won or lost — the label is accurate ground truth,
+    not a heuristic estimate.
+  - The curriculum is self-managing: the network only sees positions further from
+    the terminal once it has already learned the shallower ones.
+  - As D grows past the agent's search depth, the network begins encoding "what
+    happens in the next D moves," which is exactly what a good leaf evaluator
+    needs.
+
+Practical considerations:
+  - Decisive rate: two equally-matched agents draw often.  Add a small move-
+    selection temperature to increase game variety and decisive outcomes, while
+    keeping labels trustworthy.
+  - Depth limit: the retrograde chain stays clean through the endgame and late
+    middlegame.  Deep into the middlegame, a position may be "won" for reasons
+    that are too subtle for a shallow evaluator to learn — progress naturally
+    slows as D grows.
+  - Evaluation: use win/loss exclusively (no centipawn scores, no heuristic).
+
+────────────────────────────────────────────────────────────────────────────────
+Reducing draws in retrograde self-play
+────────────────────────────────────────────────────────────────────────────────
+
+Draws are currently high because the opening book funnels games into drawish
+theoretical positions and low-quality play triggers the 50-move rule or
+repetition.  Two targeted fixes before reaching for more complex solutions:
+
+1. Reduce book_max_ply
+   Fewer book moves → more chaotic middlegames → more decisive results.
+   Try halving the current setting first.
+
+2. Resignation threshold
+   When |eval| exceeds a threshold (e.g. 800cp) for N consecutive plies,
+   declare the result rather than playing out a foregone conclusion.  Recovers
+   games that are practically decided but drag to a 50-move draw.
+   Implement in the worker loop: track consecutive plies above threshold;
+   if N reached, record result as sign(eval) and break.
+
+Longer-term (once network is stronger):
+
+3. Asymmetric opponent (current vs. N-iterations-ago checkpoint)
+   Skill differential produces more decisive games and more diverse positions
+   than identical self-play.  Complexity cost: label only the current network's
+   positions (halves samples per game) and manage a checkpoint rotation.
+   Most valuable once draws stem from "genuinely equal evaluation" rather than
+   "bad play"; defer until decisive rate plateaus despite fixes 1 and 2.
