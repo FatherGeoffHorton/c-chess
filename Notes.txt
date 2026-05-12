@@ -2,6 +2,10 @@
 Notes.txt — Running log of modifications, bug fixes, and experiments
 ================================================================================
 
+2026-05-11  run_retrograde experiment: settings for 12% decisive rate
+    - MAX_PLIES=200, temperature=0.6, depth=2 → ~12% decisive games.
+      Faster iteration; buffer fills at a reasonable pace.
+
 2026-05-11  run_retrograde: rolling buffer + improved HUD
     - Added min_samples (default 2000) and buffer_size (default 20000) params.
       Data accumulates across iterations; training skipped until buffer reaches
