@@ -35,7 +35,7 @@ from core.config_tui import run_config_tui
 from core.utils import LOG_DIR, CKPT_DIR, CONFIG_DIR, kill_pool, resolve_device, ensure_dirs
 
 CONFIG_FILE = CONFIG_DIR / "run_retrograde.json"
-MAX_PLIES   = 400
+MAX_PLIES   = 200
 
 DEFAULTS: dict = {
     "depth":        4,
@@ -45,6 +45,8 @@ DEFAULTS: dict = {
     "batch_size":   512,
     "lr":           1e-3,
     "gamma":        0.98,
+    "min_samples":  2000,
+    "buffer_size":  20000,
     "n_workers":    0,
     "device":       "",
     "ckpt":         "models/checkpoints/value_latest.pt",
@@ -61,6 +63,8 @@ FIELDS = [
     ("batch_size",   "Mini-batch size",                                     "int"),
     ("lr",           "Learning rate",                                       "float"),
     ("gamma",        "Retrograde decay per ply  (recommended: 0.97–0.99)", "float"),
+    ("min_samples",  "Min buffer positions before training starts",         "int"),
+    ("buffer_size",  "Rolling buffer size  (0 = unlimited)",                "int"),
     ("n_workers",    "Parallel workers  (0 = auto)",                        "int"),
     ("device",       "Device  (blank=auto, cpu, gpu)",                      "str"),
     ("ckpt",         "Checkpoint to resume  (blank=new)",                   "opt_path"),
@@ -339,6 +343,8 @@ def run_training(cfg: dict) -> None:
     batch_size   = int(cfg["batch_size"])
     lr           = float(cfg["lr"])
     gamma        = float(cfg["gamma"])
+    min_samples  = int(cfg.get("min_samples", 2000))
+    buffer_size  = int(cfg.get("buffer_size", 20000))
     n_workers    = int(cfg.get("n_workers", 0)) or min(4, os.cpu_count() or 2)
     device       = resolve_device(cfg.get("device") or None)
     ckpt_path    = cfg.get("ckpt", "").strip()
@@ -358,8 +364,9 @@ def run_training(cfg: dict) -> None:
     print(f"\n{'─' * W}")
     print(f"  Retrograde  d={depth}  γ={gamma}  "
           f"{n_games} games/iter  {n_iters} iters  device={device}")
+    print(f"  buffer {buffer_size or '∞'}  min_samples {min_samples}")
     print(f"{'─' * W}")
-    print(f"  {'Iter':>4}  {'Dec/Tot':>7}  {'Samples':>8}  {'Loss':>10}"
+    print(f"  {'Iter':>4}  {'Dec/Tot':>7}  {'Buf':>6}  {'Loss':>10}"
           f"  {'Elapsed':>8}  {'Clock':>8}  Checkpoint")
     print(f"{'─' * W}", flush=True)
 
@@ -379,6 +386,7 @@ def run_training(cfg: dict) -> None:
     csv_rows:   list[dict] = []
     step        = start_step
     worker_ckpt = ckpt_path   # updated to retrograde_latest.pt after each iter
+    buffer:     list[tuple] = []
 
     try:
         for it in range(n_iters):
@@ -390,15 +398,20 @@ def run_training(cfg: dict) -> None:
             elapsed = time.time() - t0
             t_str   = (f"{elapsed:.1f}s" if elapsed < 60
                        else f"{int(elapsed) // 60}m{int(elapsed) % 60:02d}s")
+            clock   = time.strftime("%H:%M:%S")
 
-            clock = time.strftime("%H:%M:%S")
-            if not data:
+            # Accumulate into rolling buffer
+            buffer.extend(data)
+            if buffer_size > 0 and len(buffer) > buffer_size:
+                buffer = buffer[-buffer_size:]
+
+            if len(buffer) < min_samples:
                 print(f"  {it + 1:>4}  {n_decisive:>3}/{n_games:<3}  "
-                      f"{'—':>8}  {'(no data)':>10}  {t_str:>8}  {clock}",
+                      f"{len(buffer):>6}  {'(filling)':>10}  {t_str:>8}  {clock}",
                       flush=True)
                 continue
 
-            loss = train_epoch(net, optimizer, data, batch_size, device)
+            loss = train_epoch(net, optimizer, buffer, batch_size, device)
             step    += 1
             is_last  = (it + 1 == n_iters)
 
@@ -415,13 +428,13 @@ def run_training(cfg: dict) -> None:
                 ckpt_name = ""
 
             print(f"  {step:>4}  {n_decisive:>3}/{n_games:<3}  "
-                  f"{len(data):>8}  {loss:>10.6f}  {t_str:>8}  {clock}  {ckpt_name}",
+                  f"{len(buffer):>6}  {loss:>10.6f}  {t_str:>8}  {clock}  {ckpt_name}",
                   flush=True)
             csv_rows.append({
                 "iter":       step,
                 "n_games":    n_games,
                 "n_decisive": n_decisive,
-                "n_samples":  len(data),
+                "buf_size":   len(buffer),
                 "train_loss": f"{loss:.6f}",
                 "elapsed_s":  f"{elapsed:.1f}",
                 "ckpt":       ckpt_name,
