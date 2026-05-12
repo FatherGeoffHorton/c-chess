@@ -2,6 +2,18 @@
 Notes.txt — Running log of modifications, bug fixes, and experiments
 ================================================================================
 
+2026-05-12  run_retrograde: fix resignation threshold and batching overshoot
+    - resign_threshold raised 900→1500 cp, resign_consec raised 4→8 plies.
+      At depth=2+temperature, hanging a single piece trivially triggered the
+      old threshold for the rest of the game; the new values require a larger
+      sustained advantage before declaring a winner.
+    - collect_data overshoot fix: n_inflight reduced from n_workers×5 to
+      n_workers; chunk_size changed from max(10, n_workers×5) to
+      max(5, n_decisive_target//10).  With n_workers=4 and target=100 the
+      maximum overshoot is now ~24 games regardless of decisive rate.
+    - NOTE: config/run_retrograde.json stores the old defaults (900, 4).
+      Update resign_threshold and resign_consec via TUI or delete the file.
+
 2026-05-12  run_retrograde: resignation threshold
     - Worker now resigns a game when |eval| >= resign_threshold cp for
       resign_consec consecutive plies (defaults: 900 cp, 4 plies).

@@ -47,8 +47,8 @@ DEFAULTS: dict = {
     "gamma":        0.98,
     "min_samples":       2000,
     "buffer_size":       20000,
-    "resign_threshold":  900,
-    "resign_consec":     4,
+    "resign_threshold":  1500,
+    "resign_consec":     8,
     "n_workers":         0,
     "device":       "",
     "ckpt":         "models/checkpoints/value_latest.pt",
@@ -262,8 +262,8 @@ def collect_data(n_decisive_target: int, depth: int, n_workers: int, ckpt_path: 
 
     Returns (data, n_decisive, n_total).
     """
-    chunk_size = max(10, n_workers * 5)   # games per submitted batch
-    n_inflight = n_workers * 5            # max futures in flight at once
+    chunk_size = max(5, n_decisive_target // 10)  # games per submitted batch
+    n_inflight = n_workers                        # keep exactly n_workers futures running
     root_str   = str(_PROJECT_ROOT)
     all_data:  list[tuple] = []
     n_decisive = 0

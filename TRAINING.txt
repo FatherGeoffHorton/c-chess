@@ -356,8 +356,8 @@ lr           float     0.001                                Learning rate
 gamma        float     0.98                                 Retrograde decay per ply (0.97–0.99)
 min_samples       int       2000                                 Min buffer positions before training starts
 buffer_size       int       20000                                Rolling buffer size (0 = unlimited)
-resign_threshold  int       900                                  Resign when |eval| >= N cp (0 = off)
-resign_consec     int       4                                    Consecutive plies above threshold to resign
+resign_threshold  int       1500                                 Resign when |eval| >= N cp (0 = off)
+resign_consec     int       8                                    Consecutive plies above threshold to resign
 n_workers         int       0                                    Parallel workers (0 = auto)
 device       str       (blank)                              cpu / gpu / blank = auto
 ckpt         opt_path  models/checkpoints/value_latest.pt  Checkpoint to resume (blank = new)
