@@ -23,7 +23,7 @@ import os
 import shutil
 import sys
 import time
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import ProcessPoolExecutor, wait as cf_wait
 from pathlib import Path
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -237,35 +237,60 @@ def _split(n: int, k: int) -> list[int]:
 def collect_data(n_games: int, depth: int, n_workers: int, ckpt_path: str,
                  book_path: str, book_max_ply: int, temperature: float,
                  device: str, gamma: float) -> tuple[list[tuple], int]:
-    batches    = _split(n_games, n_workers)
+    # More chunks → more frequent HUD updates; still keep ≥ n_workers chunks
+    # so all workers stay busy.
+    n_chunks   = min(n_games, n_workers * 5)
+    batches    = _split(n_games, n_chunks)
     root_str   = str(_PROJECT_ROOT)
     all_data:  list[tuple] = []
     n_decisive = 0
-    n_done     = 0
-    ctx  = multiprocessing.get_context("spawn")
-    pool = ProcessPoolExecutor(max_workers=n_workers, mp_context=ctx)
-    futs = [pool.submit(_retrograde_worker,
-                        (b, depth, root_str, ckpt_path,
-                         book_path, book_max_ply, temperature, device, gamma))
-            for b in batches]
+    n_done     = 0      # games completed (not batches)
+    t0         = time.time()
+
+    def _hud() -> None:
+        elapsed = time.time() - t0
+        clock   = time.strftime("%H:%M:%S")
+        t_str   = (f"{int(elapsed)//60}m{int(elapsed)%60:02d}s"
+                   if elapsed >= 60 else f"{elapsed:.0f}s")
+        filled  = n_done * 20 // n_games if n_games else 0
+        bar     = "█" * filled + "░" * (20 - filled)
+        dec_pct = f"{100 * n_decisive // n_done}%" if n_done else "—%"
+        print(f"\r  [{bar}]  {n_done}/{n_games} games"
+              f"  {n_decisive} dec ({dec_pct})"
+              f"  {len(all_data)} pos"
+              f"  {clock}  {t_str}   ",
+              end="", flush=True)
+
+    ctx      = multiprocessing.get_context("spawn")
+    pool     = ProcessPoolExecutor(max_workers=n_workers, mp_context=ctx)
+    fut_to_n = {
+        pool.submit(_retrograde_worker,
+                    (b, depth, root_str, ckpt_path,
+                     book_path, book_max_ply, temperature, device, gamma)): b
+        for b in batches
+    }
+    pending = set(fut_to_n)
+    _hud()
     try:
-        for fut in as_completed(futs):
-            batch_data, batch_dec = fut.result()
-            all_data.extend(batch_data)
-            n_decisive += batch_dec
-            n_done     += 1
-            filled = n_done * 20 // len(batches)
-            bar    = "█" * filled + "░" * (20 - filled)
-            print(f"\r  [{bar}] {n_done}/{len(batches)} batches  "
-                  f"({n_decisive} decisive, {len(all_data)} pos)\033[K",
-                  end="", flush=True)
+        while pending:
+            done, pending = cf_wait(pending, timeout=5.0)
+            for fut in done:
+                batch_data, batch_dec = fut.result()
+                all_data.extend(batch_data)
+                n_decisive += batch_dec
+                n_done     += fut_to_n[fut]
+            _hud()
     except KeyboardInterrupt:
         kill_pool(pool)
         raise
     finally:
         pool.shutdown(wait=False)
+
+    elapsed = time.time() - t0
+    t_str   = (f"{int(elapsed)//60}m{int(elapsed)%60:02d}s"
+               if elapsed >= 60 else f"{elapsed:.0f}s")
     print(f"\r  {n_decisive}/{n_games} decisive  ·  {len(all_data)} positions"
-          f"{' ' * 20}")
+          f"  ·  {t_str}{' ' * 10}")
     return all_data, n_decisive
 
 
@@ -329,13 +354,13 @@ def run_training(cfg: dict) -> None:
         candidate = _PROJECT_ROOT / book_path
         book_path = str(candidate) if candidate.exists() else ""
 
-    W = 70
+    W = 80
     print(f"\n{'─' * W}")
     print(f"  Retrograde  d={depth}  γ={gamma}  "
           f"{n_games} games/iter  {n_iters} iters  device={device}")
     print(f"{'─' * W}")
     print(f"  {'Iter':>4}  {'Dec/Tot':>7}  {'Samples':>8}  {'Loss':>10}"
-          f"  {'Elapsed':>8}  Checkpoint")
+          f"  {'Elapsed':>8}  {'Clock':>8}  Checkpoint")
     print(f"{'─' * W}", flush=True)
 
     import torch
@@ -366,9 +391,11 @@ def run_training(cfg: dict) -> None:
             t_str   = (f"{elapsed:.1f}s" if elapsed < 60
                        else f"{int(elapsed) // 60}m{int(elapsed) % 60:02d}s")
 
+            clock = time.strftime("%H:%M:%S")
             if not data:
                 print(f"  {it + 1:>4}  {n_decisive:>3}/{n_games:<3}  "
-                      f"{'—':>8}  {'(no data)':>10}  {t_str:>8}", flush=True)
+                      f"{'—':>8}  {'(no data)':>10}  {t_str:>8}  {clock}",
+                      flush=True)
                 continue
 
             loss = train_epoch(net, optimizer, data, batch_size, device)
@@ -388,7 +415,7 @@ def run_training(cfg: dict) -> None:
                 ckpt_name = ""
 
             print(f"  {step:>4}  {n_decisive:>3}/{n_games:<3}  "
-                  f"{len(data):>8}  {loss:>10.6f}  {t_str:>8}  {ckpt_name}",
+                  f"{len(data):>8}  {loss:>10.6f}  {t_str:>8}  {clock}  {ckpt_name}",
                   flush=True)
             csv_rows.append({
                 "iter":       step,
