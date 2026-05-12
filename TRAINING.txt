@@ -348,7 +348,7 @@ Numbered checkpoints saved every ckpt_every iterations.
 Field        Type      Default                              Description
 ──────────── ───────── ──────────────────────────────────── ──────────────────────────────────────
 depth        int       4                                    AB search depth
-n_games      int       100                                  Games per iteration
+n_games      int       100                                  Decisive games per iter (target)
 n_iters      int       50                                   Training iterations
 ckpt_every   int       10                                   Save checkpoint every N iters
 batch_size   int       512                                  Mini-batch size

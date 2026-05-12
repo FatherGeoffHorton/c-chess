@@ -57,7 +57,7 @@ DEFAULTS: dict = {
 
 FIELDS = [
     ("depth",        "AB search depth",                                     "int"),
-    ("n_games",      "Games per iteration",                                 "int"),
+    ("n_games",      "Decisive games per iter (target)",                    "int"),
     ("n_iters",      "Training iterations",                                 "int"),
     ("ckpt_every",   "Save checkpoint every N iters",                       "int"),
     ("batch_size",   "Mini-batch size",                                     "int"),
@@ -233,22 +233,19 @@ def _retrograde_worker(args: tuple) -> tuple[list[tuple], int]:
 
 # ── Data collection ───────────────────────────────────────────────────────────
 
-def _split(n: int, k: int) -> list[int]:
-    base, rem = divmod(n, k)
-    return [base + (1 if i < rem else 0) for i in range(k)]
-
-
-def collect_data(n_games: int, depth: int, n_workers: int, ckpt_path: str,
+def collect_data(n_decisive_target: int, depth: int, n_workers: int, ckpt_path: str,
                  book_path: str, book_max_ply: int, temperature: float,
-                 device: str, gamma: float) -> tuple[list[tuple], int]:
-    # More chunks → more frequent HUD updates; still keep ≥ n_workers chunks
-    # so all workers stay busy.
-    n_chunks   = min(n_games, n_workers * 5)
-    batches    = _split(n_games, n_chunks)
+                 device: str, gamma: float) -> tuple[list[tuple], int, int]:
+    """Play games until n_decisive_target decisive results are collected.
+
+    Returns (data, n_decisive, n_total).
+    """
+    chunk_size = max(10, n_workers * 5)   # games per submitted batch
+    n_inflight = n_workers * 5            # max futures in flight at once
     root_str   = str(_PROJECT_ROOT)
     all_data:  list[tuple] = []
     n_decisive = 0
-    n_done     = 0      # games completed (not batches)
+    n_total    = 0
     t0         = time.time()
 
     def _hud() -> None:
@@ -256,24 +253,23 @@ def collect_data(n_games: int, depth: int, n_workers: int, ckpt_path: str,
         clock   = time.strftime("%H:%M:%S")
         t_str   = (f"{int(elapsed)//60}m{int(elapsed)%60:02d}s"
                    if elapsed >= 60 else f"{elapsed:.0f}s")
-        filled  = n_done * 20 // n_games if n_games else 0
+        filled  = n_decisive * 20 // n_decisive_target if n_decisive_target else 0
         bar     = "█" * filled + "░" * (20 - filled)
-        dec_pct = f"{100 * n_decisive // n_done}%" if n_done else "—%"
-        print(f"\r  [{bar}]  {n_done}/{n_games} games"
-              f"  {n_decisive} dec ({dec_pct})"
+        dec_pct = f"{100 * n_decisive // n_total}%" if n_total else "—%"
+        print(f"\r  [{bar}]  {n_decisive}/{n_decisive_target} dec"
+              f"  ({n_total} total, {dec_pct})"
               f"  {len(all_data)} pos"
               f"  {clock}  {t_str}   ",
               end="", flush=True)
 
-    ctx      = multiprocessing.get_context("spawn")
-    pool     = ProcessPoolExecutor(max_workers=n_workers, mp_context=ctx)
-    fut_to_n = {
-        pool.submit(_retrograde_worker,
-                    (b, depth, root_str, ckpt_path,
-                     book_path, book_max_ply, temperature, device, gamma)): b
-        for b in batches
-    }
-    pending = set(fut_to_n)
+    def _submit(pool):
+        return pool.submit(_retrograde_worker,
+                           (chunk_size, depth, root_str, ckpt_path,
+                            book_path, book_max_ply, temperature, device, gamma))
+
+    ctx  = multiprocessing.get_context("spawn")
+    pool = ProcessPoolExecutor(max_workers=n_workers, mp_context=ctx)
+    pending = {_submit(pool) for _ in range(n_inflight)}
     _hud()
     try:
         while pending:
@@ -282,7 +278,10 @@ def collect_data(n_games: int, depth: int, n_workers: int, ckpt_path: str,
                 batch_data, batch_dec = fut.result()
                 all_data.extend(batch_data)
                 n_decisive += batch_dec
-                n_done     += fut_to_n[fut]
+                n_total    += chunk_size
+            # Keep dispatching until target is met
+            while n_decisive < n_decisive_target and len(pending) < n_inflight:
+                pending.add(_submit(pool))
             _hud()
     except KeyboardInterrupt:
         kill_pool(pool)
@@ -293,9 +292,10 @@ def collect_data(n_games: int, depth: int, n_workers: int, ckpt_path: str,
     elapsed = time.time() - t0
     t_str   = (f"{int(elapsed)//60}m{int(elapsed)%60:02d}s"
                if elapsed >= 60 else f"{elapsed:.0f}s")
-    print(f"\r  {n_decisive}/{n_games} decisive  ·  {len(all_data)} positions"
-          f"  ·  {t_str}{' ' * 10}")
-    return all_data, n_decisive
+    dec_pct = f"{100 * n_decisive // n_total}%" if n_total else "—%"
+    print(f"\r  {n_decisive} decisive  ·  {n_total} total ({dec_pct})"
+          f"  ·  {len(all_data)} positions  ·  {t_str}{' ' * 10}")
+    return all_data, n_decisive, n_total
 
 
 # ── Training ──────────────────────────────────────────────────────────────────
@@ -336,9 +336,9 @@ def _save_net(net, step: int, path: Path) -> None:
 # ── Main loop ─────────────────────────────────────────────────────────────────
 
 def run_training(cfg: dict) -> None:
-    depth        = int(cfg["depth"])
-    n_games      = int(cfg["n_games"])
-    n_iters      = int(cfg["n_iters"])
+    depth              = int(cfg["depth"])
+    n_decisive_target  = int(cfg["n_games"])
+    n_iters            = int(cfg["n_iters"])
     ckpt_every   = int(cfg.get("ckpt_every", 10))
     batch_size   = int(cfg["batch_size"])
     lr           = float(cfg["lr"])
@@ -363,10 +363,10 @@ def run_training(cfg: dict) -> None:
     W = 80
     print(f"\n{'─' * W}")
     print(f"  Retrograde  d={depth}  γ={gamma}  "
-          f"{n_games} games/iter  {n_iters} iters  device={device}")
+          f"{n_decisive_target} decisive/iter  {n_iters} iters  device={device}")
     print(f"  buffer {buffer_size or '∞'}  min_samples {min_samples}")
     print(f"{'─' * W}")
-    print(f"  {'Iter':>4}  {'Dec/Tot':>7}  {'Buf':>6}  {'Loss':>10}"
+    print(f"  {'Iter':>4}  {'Dec/Ttl':>9}  {'Buf':>6}  {'Loss':>10}"
           f"  {'Elapsed':>8}  {'Clock':>8}  Checkpoint")
     print(f"{'─' * W}", flush=True)
 
@@ -391,8 +391,8 @@ def run_training(cfg: dict) -> None:
     try:
         for it in range(n_iters):
             t0 = time.time()
-            data, n_decisive = collect_data(
-                n_games, depth, n_workers, worker_ckpt,
+            data, n_decisive, n_total = collect_data(
+                n_decisive_target, depth, n_workers, worker_ckpt,
                 book_path, book_max_ply, temperature, device, gamma)
 
             elapsed = time.time() - t0
@@ -406,7 +406,7 @@ def run_training(cfg: dict) -> None:
                 buffer = buffer[-buffer_size:]
 
             if len(buffer) < min_samples:
-                print(f"  {it + 1:>4}  {n_decisive:>3}/{n_games:<3}  "
+                print(f"  {it + 1:>4}  {n_decisive:>3}/{n_total:<5}  "
                       f"{len(buffer):>6}  {'(filling)':>10}  {t_str:>8}  {clock}",
                       flush=True)
                 continue
@@ -427,17 +427,18 @@ def run_training(cfg: dict) -> None:
             else:
                 ckpt_name = ""
 
-            print(f"  {step:>4}  {n_decisive:>3}/{n_games:<3}  "
+            print(f"  {step:>4}  {n_decisive:>3}/{n_total:<5}  "
                   f"{len(buffer):>6}  {loss:>10.6f}  {t_str:>8}  {clock}  {ckpt_name}",
                   flush=True)
             csv_rows.append({
-                "iter":       step,
-                "n_games":    n_games,
-                "n_decisive": n_decisive,
-                "buf_size":   len(buffer),
-                "train_loss": f"{loss:.6f}",
-                "elapsed_s":  f"{elapsed:.1f}",
-                "ckpt":       ckpt_name,
+                "iter":             step,
+                "n_decisive_target": n_decisive_target,
+                "n_decisive":       n_decisive,
+                "n_total":          n_total,
+                "buf_size":         len(buffer),
+                "train_loss":       f"{loss:.6f}",
+                "elapsed_s":        f"{elapsed:.1f}",
+                "ckpt":             ckpt_name,
             })
 
     except KeyboardInterrupt:

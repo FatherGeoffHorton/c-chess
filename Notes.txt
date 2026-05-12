@@ -2,6 +2,15 @@
 Notes.txt — Running log of modifications, bug fixes, and experiments
 ================================================================================
 
+2026-05-12  run_retrograde: iterate on decisive games, not total games
+    - collect_data now keeps dispatching batches until n_decisive >= n_games
+      (where n_games is now the decisive-game target, not total games).
+    - HUD progress bar tracks decisive games vs target; shows total games played
+      and decisive % alongside it.
+    - Iteration summary and CSV now log n_total (actual total games played) in
+      addition to n_decisive and n_decisive_target.
+    - _split helper removed (no longer needed).
+
 2026-05-11  run_retrograde experiment: settings for 12% decisive rate
     - MAX_PLIES=200, temperature=0.6, depth=2 → ~12% decisive games.
       Faster iteration; buffer fills at a reasonable pace.
