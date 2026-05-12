@@ -2,6 +2,17 @@
 Notes.txt — Running log of modifications, bug fixes, and experiments
 ================================================================================
 
+2026-05-11  run_retrograde: rolling buffer + improved HUD
+    - Added min_samples (default 2000) and buffer_size (default 20000) params.
+      Data accumulates across iterations; training skipped until buffer reaches
+      min_samples.  Oldest entries evicted once buffer_size is exceeded.
+    - HUD now ticks every 5 seconds (cf_wait timeout) regardless of draw rate,
+      showing games done/total, decisive count+%, position count, clock time,
+      and elapsed time.  Work split into n_workers×5 chunks for more frequent
+      natural updates.
+    - Iteration summary row also shows clock time (HH:MM:SS).
+    - MAX_PLIES reduced from 400 to 200.
+
 2026-05-11  Add MinGW-w64 cross-compilation (Fedora → Windows .pyd)
     - cmake/toolchain-mingw64.cmake: sets CMAKE_SYSTEM_NAME Windows,
       x86_64-w64-mingw32-g++ compiler, correct FIND_ROOT_PATH modes.
