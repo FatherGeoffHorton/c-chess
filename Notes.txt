@@ -2,6 +2,14 @@
 Notes.txt — Running log of modifications, bug fixes, and experiments
 ================================================================================
 
+2026-05-12  run_retrograde: resignation threshold
+    - Worker now resigns a game when |eval| >= resign_threshold cp for
+      resign_consec consecutive plies (defaults: 900 cp, 4 plies).
+    - Resigned games are labeled with the eval sign as outcome (White-positive)
+      and contribute to n_decisive the same as checkmates.
+    - resign_threshold=0 disables resignation (backward-compatible).
+    - Two new TUI fields: resign_threshold, resign_consec.
+
 2026-05-12  run_retrograde: iterate on decisive games, not total games
     - collect_data now keeps dispatching batches until n_decisive >= n_games
       (where n_games is now the decisive-game target, not total games).

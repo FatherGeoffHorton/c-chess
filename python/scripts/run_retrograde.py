@@ -45,9 +45,11 @@ DEFAULTS: dict = {
     "batch_size":   512,
     "lr":           1e-3,
     "gamma":        0.98,
-    "min_samples":  2000,
-    "buffer_size":  20000,
-    "n_workers":    0,
+    "min_samples":       2000,
+    "buffer_size":       20000,
+    "resign_threshold":  900,
+    "resign_consec":     4,
+    "n_workers":         0,
     "device":       "",
     "ckpt":         "models/checkpoints/value_latest.pt",
     "book":         "gm2001.bin",
@@ -63,9 +65,11 @@ FIELDS = [
     ("batch_size",   "Mini-batch size",                                     "int"),
     ("lr",           "Learning rate",                                       "float"),
     ("gamma",        "Retrograde decay per ply  (recommended: 0.97–0.99)", "float"),
-    ("min_samples",  "Min buffer positions before training starts",         "int"),
-    ("buffer_size",  "Rolling buffer size  (0 = unlimited)",                "int"),
-    ("n_workers",    "Parallel workers  (0 = auto)",                        "int"),
+    ("min_samples",      "Min buffer positions before training starts",      "int"),
+    ("buffer_size",      "Rolling buffer size  (0 = unlimited)",             "int"),
+    ("resign_threshold", "Resign when |eval| >= N cp  (0 = off)",            "int"),
+    ("resign_consec",    "Consecutive plies above threshold to resign",      "int"),
+    ("n_workers",        "Parallel workers  (0 = auto)",                     "int"),
     ("device",       "Device  (blank=auto, cpu, gpu)",                      "str"),
     ("ckpt",         "Checkpoint to resume  (blank=new)",                   "opt_path"),
     ("book",         "Opening book  (.bin, blank = none)",                  "opt_path"),
@@ -88,7 +92,8 @@ def _retrograde_worker(args: tuple) -> tuple[list[tuple], int]:
     Move diversity via heuristic temperature sampling (same as imitation).
     """
     (n_games, depth, project_root, ckpt_path,
-     book_path, book_max_ply, temperature, device, gamma) = args
+     book_path, book_max_ply, temperature, device, gamma,
+     resign_threshold, resign_consec) = args
 
     import math as _math
     import numpy as _np
@@ -144,7 +149,9 @@ def _retrograde_worker(args: tuple) -> tuple[list[tuple], int]:
                 ply += 1
         games.append([pos, ply, []])
 
-    active = [not g[0].is_terminal() and g[1] < MAX_PLIES for g in games]
+    active          = [not g[0].is_terminal() and g[1] < MAX_PLIES for g in games]
+    consec_resign   = [0]    * len(games)
+    resign_outcomes = [None] * len(games)
 
     try:
         while any(active):
@@ -201,7 +208,17 @@ def _retrograde_worker(args: tuple) -> tuple[list[tuple], int]:
 
                 pos.make_move(move)
                 games[i][1] += 1
-                active[i] = not pos.is_terminal() and games[i][1] < MAX_PLIES
+                if pos.is_terminal() or games[i][1] >= MAX_PLIES:
+                    active[i] = False
+                elif resign_threshold > 0:
+                    ev = pos.evaluate()
+                    if abs(ev) >= resign_threshold:
+                        consec_resign[i] += 1
+                        if consec_resign[i] >= resign_consec:
+                            resign_outcomes[i] = 1.0 if ev > 0 else -1.0
+                            active[i] = False
+                    else:
+                        consec_resign[i] = 0
 
             if net is not None and all_raw:
                 clear_eval_cache()
@@ -214,14 +231,18 @@ def _retrograde_worker(args: tuple) -> tuple[list[tuple], int]:
     # ── Retrograde labeling ───────────────────────────────────────────────────
     data:      list[tuple] = []
     n_decisive = 0
-    for pos, _ply, recorded in games:
-        if not pos.is_terminal():
+    for idx, (pos, _ply, recorded) in enumerate(games):
+        ro = resign_outcomes[idx]
+        if ro is not None:
+            outcome_white = ro
+        elif pos.is_terminal():
+            r = pos.result()
+            if _math.isnan(r) or r == 0.0:
+                continue                # drawn game — discard
+            outcome_white = float(r)
+        else:
             continue                    # hit MAX_PLIES — treat as draw
-        r = pos.result()
-        if _math.isnan(r) or r == 0.0:
-            continue                    # drawn game — discard
         n_decisive += 1
-        outcome_white = float(r)
         T = len(recorded)
         for t, (feats, wtm) in enumerate(recorded):
             outcome_stm = outcome_white if wtm else -outcome_white
@@ -235,7 +256,8 @@ def _retrograde_worker(args: tuple) -> tuple[list[tuple], int]:
 
 def collect_data(n_decisive_target: int, depth: int, n_workers: int, ckpt_path: str,
                  book_path: str, book_max_ply: int, temperature: float,
-                 device: str, gamma: float) -> tuple[list[tuple], int, int]:
+                 device: str, gamma: float,
+                 resign_threshold: int, resign_consec: int) -> tuple[list[tuple], int, int]:
     """Play games until n_decisive_target decisive results are collected.
 
     Returns (data, n_decisive, n_total).
@@ -265,7 +287,8 @@ def collect_data(n_decisive_target: int, depth: int, n_workers: int, ckpt_path: 
     def _submit(pool):
         return pool.submit(_retrograde_worker,
                            (chunk_size, depth, root_str, ckpt_path,
-                            book_path, book_max_ply, temperature, device, gamma))
+                            book_path, book_max_ply, temperature, device, gamma,
+                            resign_threshold, resign_consec))
 
     ctx  = multiprocessing.get_context("spawn")
     pool = ProcessPoolExecutor(max_workers=n_workers, mp_context=ctx)
@@ -343,9 +366,11 @@ def run_training(cfg: dict) -> None:
     batch_size   = int(cfg["batch_size"])
     lr           = float(cfg["lr"])
     gamma        = float(cfg["gamma"])
-    min_samples  = int(cfg.get("min_samples", 2000))
-    buffer_size  = int(cfg.get("buffer_size", 20000))
-    n_workers    = int(cfg.get("n_workers", 0)) or min(4, os.cpu_count() or 2)
+    min_samples       = int(cfg.get("min_samples", 2000))
+    buffer_size       = int(cfg.get("buffer_size", 20000))
+    resign_threshold  = int(cfg.get("resign_threshold", 900))
+    resign_consec     = int(cfg.get("resign_consec", 4))
+    n_workers         = int(cfg.get("n_workers", 0)) or min(4, os.cpu_count() or 2)
     device       = resolve_device(cfg.get("device") or None)
     ckpt_path    = cfg.get("ckpt", "").strip()
     book_path    = cfg.get("book", "").strip()
@@ -364,7 +389,8 @@ def run_training(cfg: dict) -> None:
     print(f"\n{'─' * W}")
     print(f"  Retrograde  d={depth}  γ={gamma}  "
           f"{n_decisive_target} decisive/iter  {n_iters} iters  device={device}")
-    print(f"  buffer {buffer_size or '∞'}  min_samples {min_samples}")
+    print(f"  buffer {buffer_size or '∞'}  min_samples {min_samples}"
+          f"  resign ≥{resign_threshold}cp × {resign_consec}")
     print(f"{'─' * W}")
     print(f"  {'Iter':>4}  {'Dec/Ttl':>9}  {'Buf':>6}  {'Loss':>10}"
           f"  {'Elapsed':>8}  {'Clock':>8}  Checkpoint")
@@ -393,7 +419,8 @@ def run_training(cfg: dict) -> None:
             t0 = time.time()
             data, n_decisive, n_total = collect_data(
                 n_decisive_target, depth, n_workers, worker_ckpt,
-                book_path, book_max_ply, temperature, device, gamma)
+                book_path, book_max_ply, temperature, device, gamma,
+                resign_threshold, resign_consec)
 
             elapsed = time.time() - t0
             t_str   = (f"{elapsed:.1f}s" if elapsed < 60
