@@ -1,0 +1,158 @@
+================================================================================
+TODO_distillation.txt  —  Port iterative distillation from Reversi2
+================================================================================
+
+CONTEXT
+-------
+The Reversi2 project (~/AI/Reversi2) solved self-play decay by introducing
+iterative distillation: instead of training on raw game outcomes, each round
+trains a student ValueNet to imitate a depth-N alpha-beta search that is itself
+guided by the previous round's net as the leaf evaluator.  This progressively
+raises the quality of the training signal beyond what the raw heuristic can
+provide, while staying in supervised learning (no bootstrapping instability).
+
+The pattern worked well there and c-chess has the same decay problem when
+switching from imitation to self-play.  This task ports that approach here.
+
+WHAT TO BUILD
+-------------
+Two new scripts mirroring Reversi2's python/scripts/:
+
+  run_imitation_train.py   — Imitation-train ValueNet on depth-N AB self-play.
+                             Teacher checkpoint (optional) guides leaf eval so
+                             training targets come from ML-guided search, not
+                             the raw heuristic.
+
+  run_distill.py           — Automate iterative distillation: N rounds, each
+                             using the previous round's checkpoint as teacher.
+                             Copies result to distill_rNN.pt each round.
+
+CRITICAL DIFFERENCES FROM REVERSI2
+------------------------------------
+
+1. FEATURE_SIZE = 1152  (not 397)
+   Already correct if you import from training.value_features.
+
+2. search() returns White's perspective (not STM).
+   The tuple is (move_str, score_white_centipawns, nodes, time_ms).
+   Convert to STM:
+     white_to_move = pos.fen().split()[1] == 'w'
+     score_stm = score_white if white_to_move else -score_white
+
+3. Normalize the STM centipawn score to [-1, 1] using the engine's own scale.
+   search.cpp's stm_eval() converts net output via atanh(x)*600 → centipawns.
+   The exact inverse is:
+     import math
+     target = math.tanh(score_stm / 600.0)
+   This is well-behaved: mate scores (~30 000 cp) → tanh(50) ≈ 1.0.
+   Do NOT use a fixed WIN_SCORE divisor — use tanh.
+
+4. Leaf eval already returns [-1, 1].
+   In Reversi2, net_to_leaf_eval() had to scale by WIN_SCORE because the C++
+   expected raw heuristic units.  In c-chess, the leaf eval callable is expected
+   to return a float in [-1, 1] from White's perspective (see search.hpp comment
+   and stm_eval() in search.cpp).  No scaling needed — just return net(x).item().
+
+5. No side_to_move() in Python bindings.
+   There is no pos.side_to_move() method exposed.  Infer from FEN:
+     white_to_move = pos.fen().split()[1] == 'w'
+
+6. save_checkpoint / load_checkpoint signature mismatch.
+   c-chess save_checkpoint(net, cycle) → Path  (no optimizer, no path arg).
+   load_checkpoint does NOT exist yet — you must add it to value_net.py:
+
+     def load_checkpoint(path: str | Path, device: str) -> tuple[ValueNet, int]:
+         data = torch.load(path, map_location=device)
+         net  = ValueNet(hidden=data["hidden"]).to(device)
+         net.load_state_dict(data["model"])
+         return net, data["cycle"]
+
+   For distillation we also need a version of save that accepts an explicit path
+   (to write distill_rNN.pt, not just value_cycleNNNN.pt).  Either add a
+   save_checkpoint_to(net, cycle, path) helper or use torch.save directly.
+
+7. Fix ml_search_player.py: per-move set/clear_leaf_eval (NOT per-game).
+   Current code calls set_leaf_eval in new_game() and clear_leaf_eval in close().
+   This causes AB opponents in mixed games to also use the ML leaf eval.
+   Same bug that existed in Reversi2 — same fix:
+
+     def new_game(self) -> None:
+         pass                          # do nothing here
+
+     def choose_move(self, pos) -> str:
+         from engine.chess_engine import set_leaf_eval, clear_leaf_eval
+         set_leaf_eval(self._leaf_eval)
+         move, _, _, _ = pos.search(self._depth, self._time_ms)
+         clear_leaf_eval()
+         return move
+
+     def close(self) -> None:
+         pass                          # do nothing here
+
+   Also fix the GIL crash: worker processes must call clear_leaf_eval() before
+   returning so the C++ module holds no Python reference during finalization.
+
+IMPLEMENTATION SKETCH
+---------------------
+
+_collect_worker in run_imitation_train.py:
+
+  def _collect_worker(args):
+      n_games, depth, project_root, teacher_ckpt = args
+      ...
+      from engine import Position
+      if teacher_ckpt:
+          from engine.chess_engine import set_leaf_eval
+          from training.value_net import load_checkpoint
+          teacher, _ = load_checkpoint(teacher_ckpt, "cpu")
+          def leaf(x):
+              import torch
+              with torch.no_grad():
+                  return teacher(torch.tensor(x).unsqueeze(0)).item()
+          set_leaf_eval(leaf)
+
+      data = []
+      for _ in range(n_games):
+          pos = Position()
+          while not pos.is_terminal():
+              tensor = pos.to_tensor()
+              white_to_move = pos.fen().split()[1] == 'w'
+              _, score_white, _, _ = pos.search(depth, 0)
+              score_stm = score_white if white_to_move else -score_white
+              target    = math.tanh(score_stm / 600.0)
+              data.append((tensor, target))
+              move, _, _, _ = pos.search(depth, 0)   # or reuse from above
+              pos.make_move(move)
+
+      if teacher_ckpt:
+          from engine.chess_engine import clear_leaf_eval
+          clear_leaf_eval()
+      return data
+
+  NOTE: pos.search() is called twice above for clarity; in practice call once
+  and reuse the move.  The search score IS the move score at the root.
+
+run_distill.py structure mirrors Reversi2 exactly:
+  - TUI: n_rounds, depth, n_games, n_iters, batch_size, lr, n_workers, device, seed_ckpt
+  - Seeds defaults from run_imitation_train.json on first run; saves its own
+    run_distill.json independently thereafter.
+  - Calls run_imitation_train.run_training(round_cfg) once per round.
+  - Copies output to distill_rNN.pt and updates distill_latest.pt symlink.
+
+REFERENCE IMPLEMENTATION
+-------------------------
+The complete working code is in ~/AI/Reversi2/python/scripts/:
+  run_imitation_train.py   ~248 lines
+  run_distill.py           ~180 lines
+
+Those files are the source of truth.  Read them before writing anything here;
+they are tested and debugged.  Most of the logic transplants directly; only the
+7 differences listed above require changes.
+
+UPDATE AFTER COMPLETING
+------------------------
+- Add entries to Notes.txt
+- Update TRAINING.txt with TUI fields for both new scripts
+- Update interfaces.txt if load_checkpoint is added to value_net.py
+- Run smoke test: 1 round, depth=2, n_games=4, n_iters=2
+================================================================================
