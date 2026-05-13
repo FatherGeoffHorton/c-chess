@@ -349,7 +349,7 @@ Field        Type      Default                              Description
 ──────────── ───────── ──────────────────────────────────── ──────────────────────────────────────
 depth        int       4                                    AB search depth
 n_games      int       100                                  Decisive games per iter (target)
-n_iters      int       50                                   Training iterations (-1 = run until interrupted)
+n_iters      int       50                                   Training iterations (0 = run until interrupted)
 ckpt_every   int       10                                   Save checkpoint every N iters
 batch_size   int       512                                  Mini-batch size
 lr           float     0.001                                Learning rate

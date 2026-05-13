@@ -61,7 +61,7 @@ DEFAULTS: dict = {
 FIELDS = [
     ("depth",        "AB search depth",                                     "int"),
     ("n_games",      "Decisive games per iter (target)",                    "int"),
-    ("n_iters",      "Training iterations  (-1 = run until interrupted)",   "int"),
+    ("n_iters",      "Training iterations  (0 = run until interrupted)",    "int"),
     ("ckpt_every",   "Save checkpoint every N iters",                       "int"),
     ("batch_size",   "Mini-batch size",                                     "int"),
     ("lr",           "Learning rate",                                       "float"),
@@ -398,7 +398,7 @@ def run_training(cfg: dict) -> None:
 
     W = 80
     print(f"\n{'─' * W}")
-    iters_str = "∞" if n_iters < 0 else str(n_iters)
+    iters_str = "∞" if n_iters == 0 else str(n_iters)
     print(f"  Retrograde  d={depth}  γ={gamma}  "
           f"{n_decisive_target} decisive/iter  {iters_str} iters  device={device}")
     print(f"  buffer {buffer_size or '∞'}  min_samples {min_samples}"
@@ -426,7 +426,7 @@ def run_training(cfg: dict) -> None:
     worker_ckpt = ckpt_path   # updated to retrograde_latest.pt after each iter
     buffer:     list[tuple] = []
 
-    iter_seq = itertools.count() if n_iters < 0 else range(n_iters)
+    iter_seq = itertools.count() if n_iters == 0 else range(n_iters)
     try:
         for it in iter_seq:
             t0 = time.time()
@@ -453,7 +453,7 @@ def run_training(cfg: dict) -> None:
 
             loss = train_epoch(net, optimizer, buffer, batch_size, device)
             step    += 1
-            is_last  = (n_iters >= 0 and it + 1 == n_iters)
+            is_last  = (n_iters > 0 and it + 1 == n_iters)
 
             # Always update retrograde_latest.pt so next iter's workers are current
             latest_path = ckpt_dir / "retrograde_latest.pt"
