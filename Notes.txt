@@ -2,6 +2,15 @@
 Notes.txt — Running log of modifications, bug fixes, and experiments
 ================================================================================
 
+2026-05-14  run_retrograde: workers run inference on CPU only
+    - Each spawned worker was opening its own CUDA context (~200-500 MB VRAM).
+      With n_workers=4 + main process that exhausted GPU memory, breaking CUDA
+      for the session and causing numpy OOM on the subsequent allocation.
+    - Fix: pass "cpu" to workers instead of the configured device.  The main
+      training loop (train_epoch) still uses GPU for gradient updates.
+    - Also set OMP_NUM_THREADS / MKL_NUM_THREADS = 2 in workers so parallel
+      CPU matmuls don't saturate all cores.
+
 2026-05-12  run_retrograde: worker checkpoint cache + larger chunk_size
     - _worker_cache (module-level dict, per-process) caches the loaded net keyed
       on (ckpt_path, mtime).  Futures within the same iteration reuse the cached

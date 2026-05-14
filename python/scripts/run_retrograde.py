@@ -103,7 +103,11 @@ def _retrograde_worker(args: tuple) -> tuple[list[tuple], int]:
 
     import math as _math
     import numpy as _np
+    import os as _os
     from pathlib import Path as _Path
+    # Limit BLAS threads so parallel workers don't saturate the CPU
+    _os.environ.setdefault("OMP_NUM_THREADS", "2")
+    _os.environ.setdefault("MKL_NUM_THREADS", "2")
     sys.path.insert(0, project_root)
     sys.path.insert(0, str(_Path(project_root) / "python"))
 
@@ -298,7 +302,7 @@ def collect_data(n_decisive_target: int, depth: int, n_workers: int, ckpt_path: 
     def _submit(pool):
         return pool.submit(_retrograde_worker,
                            (chunk_size, depth, root_str, ckpt_path,
-                            book_path, book_max_ply, temperature, device, gamma,
+                            book_path, book_max_ply, temperature, "cpu", gamma,
                             resign_threshold, resign_consec))
 
     ctx  = multiprocessing.get_context("spawn")
