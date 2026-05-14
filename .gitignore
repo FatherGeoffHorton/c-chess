@@ -22,6 +22,9 @@ data/
 error.txt
 DoThis.txt
 
+# Syzygy tablebase data
+3-4-5/
+
 # Model outputs
 models/
 
