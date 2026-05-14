@@ -56,6 +56,7 @@ DEFAULTS: dict = {
     "book":         "gm2001.bin",
     "book_max_ply": 20,
     "temperature":  0.5,
+    "tb_path":      "",
 }
 
 FIELDS = [
@@ -76,6 +77,7 @@ FIELDS = [
     ("book",         "Opening book  (.bin, blank = none)",                  "opt_path"),
     ("book_max_ply", "Max plies to use book",                               "int"),
     ("temperature",  "Move sampling temperature  (0 = greedy)",             "float"),
+    ("tb_path",      "Syzygy tablebase directory  (blank = off)",            "opt_path"),
 ]
 
 # ── Worker ────────────────────────────────────────────────────────────────────
@@ -99,7 +101,7 @@ def _retrograde_worker(args: tuple) -> tuple[list[tuple], int]:
     """
     (n_games, depth, project_root, ckpt_path,
      book_path, book_max_ply, temperature, device, gamma,
-     resign_threshold, resign_consec) = args
+     resign_threshold, resign_consec, tb_path) = args
 
     import math as _math
     import numpy as _np
@@ -113,13 +115,16 @@ def _retrograde_worker(args: tuple) -> tuple[list[tuple], int]:
 
     from engine import (Position,
                         set_collect_mode, get_and_clear_leaf_batch,
-                        set_eval_cache, clear_eval_cache, clear_tt)
+                        set_eval_cache, clear_eval_cache, clear_tt,
+                        syzygy_init, syzygy_probe_wdl)
     from training.value_features import compute_features
 
     book = None
     if book_path:
         from core.opening_book import OpeningBook
         book = OpeningBook(book_path)
+
+    tb_ok = bool(tb_path and syzygy_init(tb_path) > 0)
 
     net = None
     if ckpt_path:
@@ -225,6 +230,12 @@ def _retrograde_worker(args: tuple) -> tuple[list[tuple], int]:
                 games[i][1] += 1
                 if pos.is_terminal() or games[i][1] >= MAX_PLIES:
                     active[i] = False
+                elif tb_ok:
+                    wdl = syzygy_probe_wdl(pos)
+                    if wdl is not None:
+                        if wdl != 0:
+                            resign_outcomes[i] = float(wdl)
+                        active[i] = False
                 elif resign_threshold > 0:
                     ev = pos.evaluate()
                     if abs(ev) >= resign_threshold:
@@ -272,7 +283,8 @@ def _retrograde_worker(args: tuple) -> tuple[list[tuple], int]:
 def collect_data(n_decisive_target: int, depth: int, n_workers: int, ckpt_path: str,
                  book_path: str, book_max_ply: int, temperature: float,
                  device: str, gamma: float,
-                 resign_threshold: int, resign_consec: int) -> tuple[list[tuple], int, int]:
+                 resign_threshold: int, resign_consec: int,
+                 tb_path: str) -> tuple[list[tuple], int, int]:
     """Play games until n_decisive_target decisive results are collected.
 
     Returns (data, n_decisive, n_total).
@@ -303,7 +315,7 @@ def collect_data(n_decisive_target: int, depth: int, n_workers: int, ckpt_path: 
         return pool.submit(_retrograde_worker,
                            (chunk_size, depth, root_str, ckpt_path,
                             book_path, book_max_ply, temperature, "cpu", gamma,
-                            resign_threshold, resign_consec))
+                            resign_threshold, resign_consec, tb_path))
 
     ctx  = multiprocessing.get_context("spawn")
     pool = ProcessPoolExecutor(max_workers=n_workers, mp_context=ctx)
@@ -383,8 +395,9 @@ def run_training(cfg: dict) -> None:
     gamma        = float(cfg["gamma"])
     min_samples       = int(cfg.get("min_samples", 2000))
     buffer_size       = int(cfg.get("buffer_size", 20000))
-    resign_threshold  = int(cfg.get("resign_threshold", 900))
-    resign_consec     = int(cfg.get("resign_consec", 4))
+    resign_threshold  = int(cfg.get("resign_threshold", 1500))
+    resign_consec     = int(cfg.get("resign_consec", 8))
+    tb_path           = cfg.get("tb_path", "").strip()
     n_workers         = int(cfg.get("n_workers", 0)) or min(4, os.cpu_count() or 2)
     device       = resolve_device(cfg.get("device") or None)
     ckpt_path    = cfg.get("ckpt", "").strip()
@@ -405,8 +418,9 @@ def run_training(cfg: dict) -> None:
     iters_str = "∞" if n_iters == 0 else str(n_iters)
     print(f"  Retrograde  d={depth}  γ={gamma}  "
           f"{n_decisive_target} decisive/iter  {iters_str} iters  device={device}")
+    tb_str = Path(tb_path).name if tb_path else "off"
     print(f"  buffer {buffer_size or '∞'}  min_samples {min_samples}"
-          f"  resign ≥{resign_threshold}cp × {resign_consec}")
+          f"  resign ≥{resign_threshold}cp × {resign_consec}  TB {tb_str}")
     print(f"{'─' * W}")
     print(f"  {'Iter':>4}  {'Dec/Ttl':>9}  {'Buf':>6}  {'Loss':>10}"
           f"  {'Elapsed':>8}  {'Clock':>8}  Checkpoint")
@@ -437,7 +451,7 @@ def run_training(cfg: dict) -> None:
             data, n_decisive, n_total = collect_data(
                 n_decisive_target, depth, n_workers, worker_ckpt,
                 book_path, book_max_ply, temperature, device, gamma,
-                resign_threshold, resign_consec)
+                resign_threshold, resign_consec, tb_path)
 
             elapsed = time.time() - t0
             t_str   = (f"{elapsed:.1f}s" if elapsed < 60

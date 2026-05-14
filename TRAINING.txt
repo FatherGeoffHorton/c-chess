@@ -364,6 +364,7 @@ ckpt         opt_path  models/checkpoints/value_latest.pt  Checkpoint to resume 
 book         opt_path  gm2001.bin                           Opening book (.bin, blank = none)
 book_max_ply int       20                                   Max plies to use book
 temperature  float     0.5                                  Move sampling temperature (0 = greedy)
+tb_path      opt_path  (blank)                              Syzygy tablebase directory (blank = off)
 
 ────────────────────────────────────────────────────────────────────────────────
 python/scripts/run_auto_eval.py  (headless — called by autoeval.sh)

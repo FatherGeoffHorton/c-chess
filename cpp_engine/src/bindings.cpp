@@ -4,6 +4,7 @@
 #include "engine/position.hpp"
 #include "engine/eval.hpp"
 #include "engine/search.hpp"
+#include "engine/syzygy.hpp"
 #include <unordered_map>
 
 namespace py = pybind11;
@@ -98,4 +99,24 @@ PYBIND11_MODULE(chess_engine, m) {
     m.def("clear_tt", &clear_tt,
           "Wipe the transposition table.  Call between pass-1 and pass-2 searches\n"
           "so heuristic TT entries do not cause wrong cut-offs in the cache-backed pass.");
+
+    // ── Syzygy tablebase probing ───────────────────────────────────────────────
+
+    m.def("syzygy_init",
+          [](const std::string& path) -> unsigned {
+              return syzygy_init(path);
+          },
+          py::arg("path"),
+          "Initialise Syzygy tablebases from directory path.\n"
+          "Returns TB_LARGEST (max pieces supported), 0 if path is invalid.");
+
+    m.def("syzygy_probe_wdl",
+          [](const Position& pos) -> py::object {
+              int r = syzygy_probe_wdl(pos.board());
+              if (r < -1 || r > 1) return py::none();
+              return py::int_(r);
+          },
+          py::arg("pos"),
+          "Probe WDL for pos.  Returns +1 (White wins), 0 (draw), -1 (Black wins),\n"
+          "or None if position is outside the loaded tablebase.");
 }

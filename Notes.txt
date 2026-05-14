@@ -2,6 +2,19 @@
 Notes.txt — Running log of modifications, bug fixes, and experiments
 ================================================================================
 
+2026-05-14  Syzygy tablebase integration
+    - Fathom library (jdart1/Fathom) added via FetchContent; compiled as
+      fathom_static (C11, -w to suppress its own warnings).
+    - cpp_engine/src/syzygy.cpp: syzygy_init(path) and syzygy_probe_wdl(board)
+      return TB_LARGEST and +1/0/-1/INT_MIN respectively.  Checks TB_LARGEST
+      before probing so calls on full-piece-count positions are O(1).
+    - Two Python bindings added: syzygy_init(path)->int, syzygy_probe_wdl(pos)->int|None.
+    - run_retrograde.py: tb_path TUI field (opt_path).  After each make_move
+      in the worker, if the TB probe succeeds the game terminates immediately
+      with the correct outcome; draws are discarded the same as natural draws.
+      TB probe runs before the heuristic resign check.
+    - Rebuild required: conda run -n AI cmake --build build
+
 2026-05-14  run_retrograde: workers run inference on CPU only
     - Each spawned worker was opening its own CUDA context (~200-500 MB VRAM).
       With n_workers=4 + main process that exhausted GPU memory, breaking CUDA

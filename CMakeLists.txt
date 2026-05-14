@@ -36,4 +36,19 @@ endif()
 
 FetchContent_MakeAvailable(pybind11)
 
+# Fathom — Syzygy WDL tablebase probing (C library)
+FetchContent_Declare(fathom
+    GIT_REPOSITORY https://github.com/jdart1/Fathom.git
+    GIT_TAG        master
+    GIT_SHALLOW    TRUE
+)
+FetchContent_MakeAvailable(fathom)
+
+add_library(fathom_static STATIC ${fathom_SOURCE_DIR}/src/tbprobe.c)
+target_include_directories(fathom_static PUBLIC ${fathom_SOURCE_DIR}/src)
+set_target_properties(fathom_static PROPERTIES
+    C_STANDARD 11
+    POSITION_INDEPENDENT_CODE ON)
+target_compile_options(fathom_static PRIVATE -w)   # suppress Fathom's own warnings
+
 add_subdirectory(cpp_engine)

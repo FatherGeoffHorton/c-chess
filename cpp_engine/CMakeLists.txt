@@ -3,6 +3,7 @@ set(_SOURCES
     src/features.cpp
     src/eval.cpp
     src/search.cpp
+    src/syzygy.cpp
     src/bindings.cpp
 )
 
@@ -25,7 +26,7 @@ if(CMAKE_CROSSCOMPILING AND CMAKE_SYSTEM_NAME STREQUAL "Windows")
 
     # Link against python311.lib (MSVC import library; MinGW understands it)
     target_link_directories(chess_engine PRIVATE "${WIN_PYTHON_PREFIX}/libs")
-    target_link_libraries(chess_engine PRIVATE python311)
+    target_link_libraries(chess_engine PRIVATE python311 fathom_static)
 
     # Statically link libgcc and libstdc++.
     # libwinpthread cannot be fully statically absorbed — ship the DLL instead.
@@ -55,6 +56,7 @@ else()
     )
 
     target_compile_features(chess_engine PRIVATE cxx_std_20)
+    target_link_libraries(chess_engine PRIVATE fathom_static)
 
     if(MINGW)
         target_link_options(chess_engine PRIVATE
