@@ -53,7 +53,7 @@ int syzygy_probe_wdl(const chess::Board& board) {
 
     unsigned result = tb_probe_wdl(
         white, black, kings, queens, rooks, bishops, knights, pawns,
-        ep_sq, wtm
+        ep_sq, /*rule50=*/0u, /*castling=*/0u, wtm
     );
 
     if (result == TB_RESULT_FAILED) return INT_MIN;
