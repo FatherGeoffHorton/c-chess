@@ -1,8 +1,10 @@
 #include "engine/search.hpp"
 #include "engine/eval.hpp"
 #include "engine/features.hpp"
+#include "engine/syzygy.hpp"
 #include <algorithm>
 #include <chrono>
+#include <climits>
 #include <cmath>
 #include <cstring>
 #include <functional>
@@ -11,6 +13,7 @@
 
 static constexpr int INF        = 2'000'000;
 static constexpr int MATE_SCORE = 1'000'000;
+static constexpr int TB_SCORE   =   900'000;   // below MATE, above any normal eval
 static constexpr int MAX_PLY    = 64;
 static constexpr int ASP_DELTA  = 25;
 
@@ -240,6 +243,19 @@ static int negamax(chess::Board& board, int depth, int ply,
 
     if (moves.empty())
         return board.inCheck() ? -(MATE_SCORE - ply) : 0;
+
+    // Syzygy WDL probe: exact result for positions within tablebase range.
+    // wdl is White-perspective (+1 win / 0 draw / -1 loss); convert to STM.
+    // Depth adjustment (TB_SCORE - ply) makes the engine prefer faster wins
+    // and slower losses when multiple TB paths exist.
+    {
+        int wdl = syzygy_probe_wdl(board);
+        if (wdl != INT_MIN) {
+            bool wtm = (board.sideToMove() == chess::Color::WHITE);
+            int  stm = wtm ? wdl : -wdl;
+            return stm * (TB_SCORE - ply);
+        }
+    }
 
     if (depth == 0) {
         if (g_collect_mode) {

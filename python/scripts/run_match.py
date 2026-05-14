@@ -45,6 +45,7 @@ DEFAULTS: dict = {
     "book_max_ply": 20,
     "pgn_out":     "logs/match.pgn",
     "n_workers":   0,
+    "tb_path":     "",
 }
 
 FIELDS = [
@@ -61,9 +62,10 @@ FIELDS = [
     ("book_max_ply", "Max plies to use book",                            "int"),
     ("pgn_out",      "PGN output path",                                  "str"),
     ("n_workers",    "Parallel workers  (0 = auto)",                     "int"),
+    ("tb_path",      "Syzygy tablebase directory  (blank = off)",        "opt_path"),
 ]
 
-MAX_PLIES = 400
+MAX_PLIES = 200
 
 # ── Worker ────────────────────────────────────────────────────────────────────
 
@@ -76,6 +78,10 @@ def _init_worker(project_root: str, cfg_json: str) -> None:
     sys.path.insert(0, project_root)
     sys.path.insert(0, str(Path(project_root) / "python"))
     cfg = json.loads(cfg_json)
+    tb_path = cfg.get("tb_path", "")
+    if tb_path:
+        from engine import syzygy_init
+        syzygy_init(tb_path)
     _g_player_a = make_player(cfg["player_a"], cfg, int(cfg["ab_depth_a"]), cfg.get("ckpt_a", ""))
     _g_player_b = make_player(cfg["player_b"], cfg, int(cfg["ab_depth_b"]), cfg.get("ckpt_b", ""))
 
@@ -203,11 +209,11 @@ def run_match(cfg: dict) -> None:
 
     # Resolve relative paths before passing to workers
     cfg_w = dict(cfg)
-    for key in ("ckpt_a", "ckpt_b", "book"):
+    for key in ("ckpt_a", "ckpt_b", "book", "tb_path"):
         val = cfg_w.get(key, "")
         if val and not Path(val).is_absolute():
             full = _PROJECT_ROOT / val
-            cfg_w[key] = str(full) if full.exists() else ("" if key == "book" else val)
+            cfg_w[key] = str(full) if full.exists() else ("" if key in ("book", "tb_path") else val)
 
     W = 72
     print(f"\n{'─'*W}")
